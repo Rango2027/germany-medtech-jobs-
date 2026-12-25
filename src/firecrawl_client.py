@@ -12,43 +12,69 @@ class FirecrawlClient:
             "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
             "Content-Type": "application/json",
         }
+        base = FIRECRAWL_BASE_URL.rstrip("/")
+        if base.endswith("/v1"):
+            self.base_urls = [base, base[:-3] + "/v2"]
+        elif base.endswith("/v2"):
+            self.base_urls = [base, base[:-3] + "/v1"]
+        else:
+            self.base_urls = [f"{base}/v2", f"{base}/v1"]
 
     def search_jobs(self, query: str, since_date: str) -> List[Dict]:
-        url = f"{FIRECRAWL_BASE_URL}/search"
         payload = {
             "query": f"{query} job posting after:{since_date}",
             "limit": MAX_RESULTS_PER_QUERY,
             "lang": "en",
             "country": "DE",
         }
-        try:
-            resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
-            if resp.status_code == 429:
-                time.sleep(10)
+
+        for base_url in self.base_urls:
+            url = f"{base_url}/search"
+            try:
+                resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
+                if resp.status_code == 410:
+                    print(f"[WARN] Endpoint gone ({url}), trying next API version...")
+                    continue
+                if resp.status_code == 429:
+                    time.sleep(10)
+                    return []
+                resp.raise_for_status()
+                data = resp.json()
+                if isinstance(data, dict):
+                    if isinstance(data.get("data"), list):
+                        return data["data"]
+                    inner = data.get("data") or {}
+                    if isinstance(inner, dict) and isinstance(inner.get("web"), list):
+                        return inner["web"]
                 return []
-            resp.raise_for_status()
-            return resp.json().get("data", [])
-        except Exception as e:
-            print(f"[ERROR] Firecrawl search failed for '{query}': {e}")
-            return []
+            except Exception as e:
+                print(f"[ERROR] Firecrawl search failed on {url} for '{query}': {e}")
+
+        return []
 
     def scrape_job_page(self, job_url: str) -> str:
-        url = f"{FIRECRAWL_BASE_URL}/scrape"
         payload = {
             "url": job_url,
             "formats": ["markdown"],
             "onlyMainContent": True,
         }
-        try:
-            resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
-            if resp.status_code == 429:
-                time.sleep(10)
-                return ""
-            resp.raise_for_status()
-            return resp.json().get("data", {}).get("markdown", "")
-        except Exception as e:
-            print(f"[WARN] Firecrawl scrape failed for {job_url}: {e}")
-            return ""
+
+        for base_url in self.base_urls:
+            url = f"{base_url}/scrape"
+            try:
+                resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
+                if resp.status_code == 410:
+                    continue
+                if resp.status_code == 429:
+                    time.sleep(10)
+                    return ""
+                resp.raise_for_status()
+                data = resp.json().get("data") or {}
+                return data.get("markdown") or ""
+            except Exception as e:
+                print(f"[WARN] Firecrawl scrape failed on {url} for {job_url}: {e}")
+
+        return ""
 
     @staticmethod
     def check_url_active(job_url: str) -> str:
