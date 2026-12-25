@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from typing import Dict, List
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 from src.config import (
     INITIAL_START_DATE,
@@ -21,6 +22,20 @@ CLOSED_MARKERS = [
     "stelle besetzt",
     "nicht mehr verfügbar",
 ]
+
+BLOCKED_SCRAPE_DOMAINS = (
+    "linkedin.com",
+    "facebook.com",
+    "instagram.com",
+)
+
+
+def is_blocked_domain(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        return any(host == d or host.endswith(f".{d}") for d in BLOCKED_SCRAPE_DOMAINS)
+    except Exception:
+        return False
 
 
 def is_expiry_valid(expiry_date_str: str) -> bool:
@@ -68,23 +83,35 @@ def main():
     sheets = SheetsManager()
     firecrawl = FirecrawlClient()
 
+    meta = sheets.get_meta_state()
+    try:
+        start_idx = int(meta.get("next_query_index", "0")) % len(SEARCH_QUERIES)
+    except ValueError:
+        start_idx = 0
+
+    latest_seen_date = sheets.get_latest_seen_date()
+    since_date = meta.get("resume_since_date") or latest_seen_date or INITIAL_START_DATE
+    print(f"[INFO] Resuming from query_index={start_idx}, since_date={since_date}")
+
     existing_urls = sheets.get_existing_urls()
-    latest_date = sheets.get_latest_seen_date()
-    since_date = latest_date if latest_date else INITIAL_START_DATE
-    print(f"[INFO] Searching jobs since: {since_date}")
+    ordered_queries = SEARCH_QUERIES[start_idx:] + SEARCH_QUERIES[:start_idx]
 
     all_new_rows: List[List[str]] = []
     category_buckets: Dict[str, List[List[str]]] = {}
     scraped_count = 0
+    hit_cap = False
+    next_query_index = 0
 
-    for query in SEARCH_QUERIES:
+    for offset, query in enumerate(ordered_queries):
+        actual_idx = (start_idx + offset) % len(SEARCH_QUERIES)
         results = firecrawl.search_jobs(query, since_date)
+
         for item in results:
             url = (item.get("url") or "").strip()
             if not url:
                 continue
             url_key = url.lower()
-            if url_key in existing_urls:
+            if url_key in existing_urls or is_blocked_domain(url):
                 continue
 
             if firecrawl.check_url_active(url) == "Expired":
@@ -93,7 +120,9 @@ def main():
             markdown = item.get("markdown") or item.get("description") or ""
             if len(markdown) < 200:
                 if scraped_count >= MAX_NEW_SCRAPES_PER_RUN:
-                    print("[INFO] Reached per-run scrape cap; remaining items resume next run.")
+                    hit_cap = True
+                    next_query_index = actual_idx
+                    print("[INFO] Reached per-run scrape cap; saving checkpoint for next run.")
                     break
                 markdown = firecrawl.scrape_job_page(url) or markdown
                 scraped_count += 1
@@ -116,13 +145,31 @@ def main():
             all_new_rows.append(row)
             category_buckets.setdefault(job["category"], []).append(row)
 
+        if hit_cap:
+            break
+
+    if not all_new_rows:
+        sheets.update_meta_state({
+            "next_query_index": str(next_query_index),
+            "resume_since_date": since_date,
+            "last_run_tehran": tehran_dt_str,
+        })
+        print("[DONE] 0 new active jobs found. Sheet NOT updated and Telegram message skipped.")
+        return
+
     sheets.insert_jobs_top("ALL JOBS", all_new_rows)
     for cat_name, rows in category_buckets.items():
         sheets.insert_jobs_top(cat_name, rows)
 
+    updated_since_date = sheets.get_latest_seen_date() or since_date
+    sheets.update_meta_state({
+        "next_query_index": str(next_query_index),
+        "resume_since_date": since_date if hit_cap else updated_since_date,
+        "last_run_tehran": tehran_dt_str,
+    })
+
     print(f"[DONE] Inserted {len(all_new_rows)} active unique jobs (scraped {scraped_count} pages).")
 
-    # خروجی گرفتن از کل گوگل شیت به صورت فایل اکسل و ارسال به تاپیک مشخص در تلگرام
     xlsx_path = f"exports/Job_Seeking_in_Germany_{tehran_date_str}.xlsx"
     sheets.export_all_sheets_to_xlsx(xlsx_path)
 
