@@ -1,15 +1,10 @@
 import json
+import os
 import re
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 import requests
 from src.config import OPENROUTER_API_KEY
-
-FREE_MODELS = [
-    "google/gemini-2.0-flash-exp:free",
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "qwen/qwen-2.5-72b-instruct:free",
-]
 
 VALID_CATEGORIES = [
     "MEDICAL EQUIPMENT",
@@ -18,6 +13,17 @@ VALID_CATEGORIES = [
     "CARDIAC",
     "OPHTHALMIC",
 ]
+
+
+def _get_openrouter_models() -> List[str]:
+    env_models = os.environ.get("OPENROUTER_FREE_MODELS", "").strip()
+    if env_models:
+        models = [m.strip() for m in env_models.split(",") if m.strip()]
+        if models:
+            return models
+    return [
+        "openrouter/free",
+    ]
 
 
 def _clean_text_for_llm(text: str, max_chars: int = 2000) -> str:
@@ -33,7 +39,20 @@ def _keyword_fallback(title: str, url: str, content: str, now_iso: str) -> Dict:
         cat = "CARDIAC"
     elif any(k in text for k in ["ophthalmic", "augen", "retina", "oct", "optometry"]):
         cat = "OPHTHALMIC"
-    elif any(k in text for k in ["image processing", "computer vision", "signal processing", "dicom", "radiology", "mri", "ct ", "ultrasound", "sonographie"]):
+    elif any(
+        k in text
+        for k in [
+            "image processing",
+            "computer vision",
+            "signal processing",
+            "dicom",
+            "radiology",
+            "mri",
+            "ct ",
+            "ultrasound",
+            "sonographie",
+        ]
+    ):
         cat = "IMAGE PROCESSING & Computer Vision"
     else:
         cat = "MEDICAL EQUIPMENT"
@@ -74,7 +93,7 @@ def extract_job_data(title: str, url: str, markdown_content: str) -> Optional[Di
         "german_level, english_level, job_status (Active | Expired | Unknown)."
     )
 
-    for model in FREE_MODELS:
+    for model in _get_openrouter_models():
         try:
             resp = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
@@ -90,7 +109,7 @@ def extract_job_data(title: str, url: str, markdown_content: str) -> Optional[Di
                 },
                 timeout=30,
             )
-            if resp.status_code in (404, 429, 502, 503):
+            if resp.status_code in (400, 404, 429, 502, 503):
                 print(f"[WARN] Model {model} unavailable ({resp.status_code}), switching next...")
                 continue
             resp.raise_for_status()
