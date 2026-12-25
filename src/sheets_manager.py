@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import List, Set
+from typing import Dict, List, Set
 import gspread
 from google.oauth2.service_account import Credentials
 from openpyxl import Workbook
@@ -11,6 +11,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive",
 ]
+
+META_TAB = "META"
 
 
 class SheetsManager:
@@ -36,6 +38,36 @@ class SheetsManager:
                 ws.freeze(rows=1)
                 ws.set_basic_filter(1, 1, 1000, len(HEADERS))
 
+        if META_TAB not in existing_titles:
+            meta_ws = self.spreadsheet.add_worksheet(title=META_TAB, rows=50, cols=2)
+            meta_ws.update("A1:B4", [
+                ["key", "value"],
+                ["next_query_index", "0"],
+                ["resume_since_date", ""],
+                ["last_run_tehran", ""],
+            ])
+
+    def get_meta_state(self) -> Dict[str, str]:
+        ws = self.spreadsheet.worksheet(META_TAB)
+        rows = ws.get_all_values()
+        state: Dict[str, str] = {}
+        for row in rows[1:]:
+            if len(row) >= 2 and row[0].strip():
+                state[row[0].strip()] = row[1].strip()
+        return state
+
+    def update_meta_state(self, updates: Dict[str, str]) -> None:
+        current = self.get_meta_state()
+        current.update(updates)
+        ordered_keys = ["next_query_index", "resume_since_date", "last_run_tehran"]
+        extra_keys = sorted(k for k in current.keys() if k not in ordered_keys)
+        rows = [["key", "value"]]
+        for k in ordered_keys + extra_keys:
+            rows.append([k, str(current.get(k, ""))])
+        ws = self.spreadsheet.worksheet(META_TAB)
+        ws.clear()
+        ws.update(f"A1:B{len(rows)}", rows)
+
     def get_existing_urls(self) -> Set[str]:
         ws = self.spreadsheet.worksheet("ALL JOBS")
         url_col_idx = HEADERS.index("Job URL") + 1
@@ -58,7 +90,6 @@ class SheetsManager:
             ws.sort((1, "des"), range=f"A2:O{last_row}")
 
     def export_all_sheets_to_xlsx(self, output_path: str) -> str:
-        """خروجی گرفتن از کل تب‌ها و کل ردیف‌های گوگل شیت در یک فایل اکسل."""
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         wb = Workbook()
         default_sheet = wb.active
