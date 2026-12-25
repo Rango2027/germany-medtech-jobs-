@@ -1,6 +1,6 @@
 import time
-import requests
 from typing import Dict, List
+import requests
 from src.config import FIRECRAWL_API_KEY, FIRECRAWL_BASE_URL, MAX_RESULTS_PER_QUERY
 
 
@@ -14,7 +14,6 @@ class FirecrawlClient:
         }
 
     def search_jobs(self, query: str, since_date: str) -> List[Dict]:
-        """جستجوی سبک بدون اسکرپ خودکار برای حفظ کردیت."""
         url = f"{FIRECRAWL_BASE_URL}/search"
         payload = {
             "query": f"{query} job posting after:{since_date}",
@@ -34,7 +33,6 @@ class FirecrawlClient:
             return []
 
     def scrape_job_page(self, job_url: str) -> str:
-        """استخراج متن آگهی فقط برای لینک‌های جدید و زنده."""
         url = f"{FIRECRAWL_BASE_URL}/scrape"
         payload = {
             "url": job_url,
@@ -54,7 +52,6 @@ class FirecrawlClient:
 
     @staticmethod
     def check_url_active(job_url: str) -> str:
-        """بررسی رایگان وضعیت لینک قبل از مصرف کردیت و توکن."""
         try:
             resp = requests.head(job_url, allow_redirects=True, timeout=10)
             if resp.status_code in (404, 410):
