@@ -5,7 +5,6 @@ from typing import Dict, Optional
 import requests
 from src.config import OPENROUTER_API_KEY
 
-# ترتیب دقیق درخواست‌شده: 1) جمینای رایگان، 2) متا، 3) کوئن
 FREE_MODELS = [
     "google/gemini-2.0-flash-exp:free",
     "meta-llama/llama-3.3-70b-instruct:free",
