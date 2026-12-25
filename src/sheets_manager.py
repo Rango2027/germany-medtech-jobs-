@@ -1,7 +1,10 @@
 import json
+import os
+import re
 from typing import List, Set
 import gspread
 from google.oauth2.service_account import Credentials
+from openpyxl import Workbook
 from src.config import GOOGLE_SA_JSON, GOOGLE_SHEET_ID, HEADERS, TABS
 
 SCOPES = [
@@ -53,3 +56,24 @@ class SheetsManager:
         last_row = len(ws.get_all_values())
         if last_row > 2:
             ws.sort((1, "des"), range=f"A2:O{last_row}")
+
+    def export_all_sheets_to_xlsx(self, output_path: str) -> str:
+        """خروجی گرفتن از کل تب‌ها و کل ردیف‌های گوگل شیت در یک فایل اکسل."""
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        wb = Workbook()
+        default_sheet = wb.active
+        first = True
+
+        for ws in self.spreadsheet.worksheets():
+            safe_title = re.sub(r"[\\/*?:\[\]]", "_", ws.title)[:31] or "Sheet"
+            target_ws = default_sheet if first else wb.create_sheet(title=safe_title)
+            if first:
+                target_ws.title = safe_title
+                first = False
+
+            values = ws.get_all_values()
+            for row in values:
+                target_ws.append(row)
+
+        wb.save(output_path)
+        return output_path
