@@ -2,82 +2,74 @@ import json
 import os
 import re
 from typing import Dict, List, Set
+from urllib.parse import urlsplit, urlunsplit
 import gspread
+from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 from openpyxl import Workbook
-from src.config import GOOGLE_SA_JSON, GOOGLE_SHEET_ID, HEADERS, TABS
+from src.config import GOOGLE_SA_JSON, GOOGLE_SHEET_ID, HEADERS, REVIEW_HEADERS, REVIEW_TAB, TABS
 
-SCOPES = [
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
-]
-
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 META_TAB = "META"
 
+def canonical_url(url):
+    try:
+        p = urlsplit((url or "").strip())
+        host = (p.hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        path = re.sub(r"/+$", "", p.path) or "/"
+        return urlunsplit((p.scheme.lower(), host, path, "", "")).lower()
+    except ValueError:
+        return (url or "").strip().lower()
 
 class SheetsManager:
     def __init__(self):
         if not GOOGLE_SA_JSON or not GOOGLE_SHEET_ID:
             raise ValueError("Google Sheets credentials or Sheet ID missing.")
-        creds_dict = json.loads(GOOGLE_SA_JSON)
-        creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
+        creds = Credentials.from_service_account_info(json.loads(GOOGLE_SA_JSON), scopes=SCOPES)
         self.client = gspread.authorize(creds)
         self.spreadsheet = self.client.open_by_key(GOOGLE_SHEET_ID)
         self._ensure_tabs_and_headers()
 
+    def _ensure_header(self, ws, headers):
+        if ws.row_values(1) != headers:
+            ws.update("A1", [headers], value_input_option="RAW")
+        ws.freeze(rows=1)
+        ws.set_basic_filter(1, 1, max(ws.row_count, 1000), len(headers))
+
     def _ensure_tabs_and_headers(self):
-        existing_titles = {ws.title: ws for ws in self.spreadsheet.worksheets()}
-        for tab_name in TABS:
-            if tab_name not in existing_titles:
-                ws = self.spreadsheet.add_worksheet(title=tab_name, rows=1000, cols=len(HEADERS))
-            else:
-                ws = existing_titles[tab_name]
+        existing = {w.title: w for w in self.spreadsheet.worksheets()}
+        for name in TABS:
+            ws = existing.get(name) or self.spreadsheet.add_worksheet(title=name, rows=1000, cols=len(HEADERS))
+            self._ensure_header(ws, HEADERS)
+        review = existing.get(REVIEW_TAB) or self.spreadsheet.add_worksheet(title=REVIEW_TAB, rows=1000, cols=len(REVIEW_HEADERS))
+        self._ensure_header(review, REVIEW_HEADERS)
+        if META_TAB not in existing:
+            meta = self.spreadsheet.add_worksheet(title=META_TAB, rows=80, cols=2)
+            meta.update("A1:B4", [["key", "value"], ["next_query_index", "0"], ["resume_since_date", ""], ["last_run_tehran", ""]])
 
-            if ws.row_values(1) != HEADERS:
-                ws.update("A1", [HEADERS])
-                ws.freeze(rows=1)
-                ws.set_basic_filter(1, 1, 1000, len(HEADERS))
+    def get_meta_state(self):
+        rows = self.spreadsheet.worksheet(META_TAB).get_all_values()
+        return {r[0].strip(): r[1].strip() for r in rows[1:] if len(r) >= 2 and r[0].strip()}
 
-        if META_TAB not in existing_titles:
-            meta_ws = self.spreadsheet.add_worksheet(title=META_TAB, rows=50, cols=2)
-            meta_ws.update("A1:B4", [
-                ["key", "value"],
-                ["next_query_index", "0"],
-                ["resume_since_date", ""],
-                ["last_run_tehran", ""],
-            ])
-
-    def get_meta_state(self) -> Dict[str, str]:
+    def update_meta_state(self, updates: Dict[str, str]):
         ws = self.spreadsheet.worksheet(META_TAB)
         rows = ws.get_all_values()
-        state: Dict[str, str] = {}
-        for row in rows[1:]:
-            if len(row) >= 2 and row[0].strip():
-                state[row[0].strip()] = row[1].strip()
-        return state
-
-    def update_meta_state(self, updates: Dict[str, str]) -> None:
-        current = self.get_meta_state()
-        current.update(updates)
-        ordered_keys = ["next_query_index", "resume_since_date", "last_run_tehran"]
-        extra_keys = sorted(k for k in current.keys() if k not in ordered_keys)
-        rows = [["key", "value"]]
-        for k in ordered_keys + extra_keys:
-            rows.append([k, str(current.get(k, ""))])
-        ws = self.spreadsheet.worksheet(META_TAB)
-        ws.clear()
-        ws.update(f"A1:B{len(rows)}", rows)
+        indexes = {r[0].strip(): i for i, r in enumerate(rows, start=1) if r and r[0].strip()}
+        for key, value in updates.items():
+            if key in indexes:
+                ws.update_cell(indexes[key], 2, str(value))
+            else:
+                ws.append_row([key, str(value)], value_input_option="RAW")
 
     def get_existing_urls(self) -> Set[str]:
-        ws = self.spreadsheet.worksheet("ALL JOBS")
-        url_col_idx = HEADERS.index("Job URL") + 1
-        urls = ws.col_values(url_col_idx)[1:]
-        return {u.strip().lower() for u in urls if u.strip()}
+        col = HEADERS.index("Job URL") + 1
+        return {canonical_url(x) for x in self.spreadsheet.worksheet("ALL JOBS").col_values(col)[1:] if x.strip()}
 
-    def get_latest_seen_date(self) -> str:
-        ws = self.spreadsheet.worksheet("ALL JOBS")
-        pub_col = ws.col_values(1)[1:]
-        dates = [v[:10] for v in pub_col if len(v) >= 10 and v[:4].isdigit()]
+    def get_latest_seen_date(self):
+        vals = self.spreadsheet.worksheet("ALL JOBS").col_values(1)[1:]
+        dates = [x[:10] for x in vals if len(x) >= 10 and x[:4].isdigit()]
         return max(dates) if dates else ""
 
     def insert_jobs_top(self, tab_name: str, rows: List[List[str]]):
@@ -85,26 +77,25 @@ class SheetsManager:
             return
         ws = self.spreadsheet.worksheet(tab_name)
         ws.insert_rows(rows, row=2, value_input_option="USER_ENTERED")
-        last_row = len(ws.get_all_values())
-        if last_row > 2:
-            ws.sort((1, "des"), range=f"A2:O{last_row}")
+        last = len(ws.get_all_values())
+        last_col = rowcol_to_a1(1, len(HEADERS)).rstrip("1")
+        ws.sort((1, "des"), range=f"A2:{last_col}{last}")
 
-    def export_all_sheets_to_xlsx(self, output_path: str) -> str:
+    def insert_review_rows(self, rows):
+        if rows:
+            self.spreadsheet.worksheet(REVIEW_TAB).insert_rows(rows, row=2, value_input_option="USER_ENTERED")
+
+    def export_all_sheets_to_xlsx(self, output_path):
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         wb = Workbook()
-        default_sheet = wb.active
         first = True
-
-        for ws in self.spreadsheet.worksheets():
-            safe_title = re.sub(r"[\\/*?:\[\]]", "_", ws.title)[:31] or "Sheet"
-            target_ws = default_sheet if first else wb.create_sheet(title=safe_title)
+        for source in self.spreadsheet.worksheets():
+            title = re.sub(r"[\\/*?:\[\]]", "_", source.title)[:31] or "Sheet"
+            target = wb.active if first else wb.create_sheet(title=title)
             if first:
-                target_ws.title = safe_title
+                target.title = title
                 first = False
-
-            values = ws.get_all_values()
-            for row in values:
-                target_ws.append(row)
-
+            for row in source.get_all_values():
+                target.append(row)
         wb.save(output_path)
         return output_path
