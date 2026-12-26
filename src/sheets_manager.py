@@ -1,6 +1,9 @@
 import json
 import os
 import re
+import hashlib
+import json
+from datetime import datetime, timezone
 from typing import Dict, List, Set
 import gspread
 from gspread.utils import rowcol_to_a1
@@ -11,6 +14,10 @@ from src.job_rules import canonical_url
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 META_TAB = "META"
+QUEUE_TAB = "DISCOVERY QUEUE"
+QUERIES_TAB = "DISCOVERY QUERIES"
+QUEUE_HEADERS = ["Queue ID", "Since Date", "Query Key", "Query", "URL Key", "URL", "Title", "Snippet", "Content", "Status", "Attempts", "Retry After UTC", "Result JSON", "Last Error", "Updated At", "Content SHA256"]
+QUERY_HEADERS = ["Query Key", "Since Date", "Query", "Status", "Result Count", "Last Error", "Updated At"]
 
 class SheetsManager:
     def __init__(self):
@@ -59,8 +66,16 @@ class SheetsManager:
         review = existing.get(REVIEW_TAB) or self.spreadsheet.add_worksheet(title=REVIEW_TAB, rows=1000, cols=len(REVIEW_HEADERS))
         self._ensure_header(review, REVIEW_HEADERS)
         if META_TAB not in existing:
-            meta = self.spreadsheet.add_worksheet(title=META_TAB, rows=80, cols=2)
+            meta = self.spreadsheet.add_worksheet(title=META_TAB, rows=100, cols=2)
             meta.update("A1:B4", [["key", "value"], ["next_query_index", "0"], ["resume_since_date", ""], ["last_run_tehran", ""]])
+        for title, headers in ((QUEUE_TAB, QUEUE_HEADERS), (QUERIES_TAB, QUERY_HEADERS)):
+            ws = existing.get(title) or self.spreadsheet.add_worksheet(title=title, rows=2000, cols=len(headers))
+            if ws.col_count < len(headers):
+                ws.add_cols(len(headers) - ws.col_count)
+            if ws.row_values(1) != headers:
+                ws.update("A1", [headers], value_input_option="RAW")
+            ws.freeze(rows=1)
+            ws.set_basic_filter(1, 1, max(ws.row_count, 2000), len(headers))
 
     def get_meta_state(self):
         rows = self.spreadsheet.worksheet(META_TAB).get_all_values()
@@ -119,6 +134,113 @@ class SheetsManager:
     def insert_review_rows(self, rows):
         if rows:
             self.spreadsheet.worksheet(REVIEW_TAB).insert_rows(rows, row=2, value_input_option="USER_ENTERED")
+
+
+    @staticmethod
+    def _query_key(query: str, since_date: str) -> str:
+        return hashlib.sha256((since_date + "|" + query.strip().lower()).encode()).hexdigest()
+
+    @staticmethod
+    def _queue_id(url: str, since_date: str) -> str:
+        return hashlib.sha256(canonical_url(url).encode()).hexdigest()
+
+    def get_query_states(self, since_date: str):
+        ws = self.spreadsheet.worksheet(QUERIES_TAB)
+        rows = ws.get_all_values()
+        return {r[0]: r for r in rows[1:] if len(r) >= 4 and r[1] == since_date}
+
+    def persist_search_results(self, query: str, since_date: str, items: List[dict]):
+        """Persist all returned hits before marking the query complete; dedupe by canonical URL."""
+        qkey = self._query_key(query, since_date)
+        ws = self.spreadsheet.worksheet(QUEUE_TAB)
+        rows = ws.get_all_values()
+        known = {r[0] for r in rows[1:] if r and r[0]}
+        pending = []
+        for item in items or []:
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            qid = self._queue_id(url, since_date)
+            if qid in known:
+                continue
+            pending.append([qid, since_date, qkey, query, canonical_url(url), url,
+                            str(item.get("title") or "")[:500],
+                            str(item.get("description") or "")[:3500],
+                            str(item.get("markdown") or "")[:12000],
+                            "DISCOVERED", "0", "", "", "", datetime.now(timezone.utc).isoformat(),
+                            hashlib.sha256(str(item.get("markdown") or item.get("description") or "").encode("utf-8")).hexdigest()])
+            known.add(qid)
+        if pending:
+            ws.append_rows(pending, value_input_option="RAW")
+        # Query is marked searched only after the result set is durably stored.
+        qws = self.spreadsheet.worksheet(QUERIES_TAB)
+        qrows = qws.get_all_values()
+        found = next((i for i, r in enumerate(qrows[1:], start=2) if r and r[0] == qkey), None)
+        row = [qkey, since_date, query, "SEARCHED", str(len(items or [])), "", datetime.now(timezone.utc).isoformat()]
+        if found:
+            qws.update(f"A{found}:G{found}", [row], value_input_option="RAW")
+        else:
+            qws.append_row(row, value_input_option="RAW")
+        return len(pending)
+
+    def get_queue_rows(self, since_date: str, now_utc: str, include_not_due: bool = False):
+        ws = self.spreadsheet.worksheet(QUEUE_TAB)
+        rows = ws.get_all_values()
+        result = []
+        for row_num, values in enumerate(rows[1:], start=2):
+            values = values + [""] * (len(QUEUE_HEADERS) - len(values))
+            if values[1] != since_date:
+                continue
+            status = values[9].upper()
+            if status not in {"DISCOVERED", "SCRAPED", "LLM_PENDING", "RETRY_LATER", "LLM_IN_PROGRESS"}:
+                continue
+            retry_at = values[11]
+            if retry_at and retry_at > now_utc and not include_not_due:
+                continue
+            result.append({"row_num": row_num, **dict(zip(QUEUE_HEADERS, values))})
+        return result
+
+    def update_queue_row(self, row_num: int, updates: Dict[str, str]):
+        ws = self.spreadsheet.worksheet(QUEUE_TAB)
+        current = ws.row_values(row_num)
+        current += [""] * (len(QUEUE_HEADERS) - len(current))
+        for key, value in updates.items():
+            current[QUEUE_HEADERS.index(key)] = str(value)
+        current[14] = datetime.now(timezone.utc).isoformat()
+        if "Content" in updates:
+            current[15] = hashlib.sha256(str(updates["Content"]).encode("utf-8")).hexdigest()
+        ws.update(f"A{row_num}:P{row_num}", [current[:len(QUEUE_HEADERS)]], value_input_option="RAW")
+
+    def seed_legacy_review_queue(self, since_date: str):
+        """One-time migration of already discovered REVIEW URLs; avoids repeating the last search batch."""
+        meta = self.get_meta_state()
+        if meta.get("legacy_review_queue_seeded", "").lower() == "true":
+            return 0
+        review = self.spreadsheet.worksheet(REVIEW_TAB).get_all_values()
+        headers = review[0] if review else []
+        url_idx = headers.index("Job URL") if "Job URL" in headers else -1
+        title_idx = headers.index("Job Title") if "Job Title" in headers else -1
+        reason_idx = headers.index("Review Reason") if "Review Reason" in headers else -1
+        ws = self.spreadsheet.worksheet(QUEUE_TAB)
+        existing = {r[0] for r in ws.get_all_values()[1:] if r and r[0]}
+        additions = []
+        for row in review[1:]:
+            url = row[url_idx].strip() if url_idx >= 0 and len(row) > url_idx else ""
+            if not url:
+                continue
+            qid = self._queue_id(url, since_date)
+            if qid in existing:
+                continue
+            title = row[title_idx] if title_idx >= 0 and len(row) > title_idx else ""
+            reason = row[reason_idx] if reason_idx >= 0 and len(row) > reason_idx else ""
+            additions.append([qid, since_date, "legacy-review-seed", "Migrated existing review candidates",
+                              canonical_url(url), url, title, "", "", "DISCOVERED", "0", "", "", reason,
+                              datetime.now(timezone.utc).isoformat(), hashlib.sha256(b"").hexdigest()])
+            existing.add(qid)
+        if additions:
+            ws.append_rows(additions, value_input_option="RAW")
+        self.update_meta_state({"legacy_review_queue_seeded": "true"})
+        return len(additions)
 
     def export_all_sheets_to_xlsx(self, output_path):
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
