@@ -15,6 +15,7 @@ GOOGLE_SA_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TELEGRAM_THREAD_ID = os.environ.get("TELEGRAM_THREAD_ID", "").strip()
+
 INITIAL_START_DATE = "2026-11-16"
 MIN_DAYS_BEFORE_EXPIRY = 3
 MIN_FIXED_EXPIRY_DATE = "2027-01-01"
@@ -22,22 +23,21 @@ MAX_NEW_SCRAPES_PER_RUN = int(os.environ.get("MAX_NEW_SCRAPES_PER_RUN", "12"))
 MAX_RESULTS_PER_QUERY = int(os.environ.get("MAX_RESULTS_PER_QUERY", "8"))
 MAX_CANDIDATES_PER_RUN = int(os.environ.get("MAX_CANDIDATES_PER_RUN", "60"))
 REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "35"))
+
 TABS = ["ALL JOBS", "MEDICAL EQUIPMENT", "DENTAL", "IMAGE PROCESSING & Computer Vision", "CARDIAC", "OPHTHALMIC"]
 REVIEW_TAB = "REVIEW QUEUE"
 BASE_HEADERS = ["Published Date & Time", "Job Title", "Company", "Location", "Category", "Salary", "Published Date", "Job URL", "Required Skills", "Experience", "German Level", "English Level", "Job Status", "First Seen", "Last Checked"]
 ADDED_HEADERS = ["Verified Company", "Actual Country", "City", "Official Job URL", "Source Type", "Job Family", "Seniority", "Visa Sponsorship", "Verification Date", "Application Status", "Candidate Match Score", "Verification Notes"]
 HEADERS = BASE_HEADERS + ADDED_HEADERS
 REVIEW_HEADERS = HEADERS + ["Review Reason", "Review Status"]
+
+# Seven broad, high-intent searches preserve the original search-call count while expanding relevant synonyms.
 SEARCH_QUERIES = [
-    'Germany Medizintechnik OR medical device field service engineer technician repair maintenance',
-    'Germany dental equipment Dentaltechnik service technician field service engineer',
-    'Germany Zahnarztpraxis dental imaging CBCT panoramic X-ray service engineer',
-    'Germany medical imaging DICOM image processing computer vision engineer medical',
-    'Germany ophthalmic equipment ophthalmology OCT diagnostic devices service engineer',
-    'Germany cardiac medical devices ECG EKG electrophysiology service engineer technician',
-    'Germany biomedical equipment technician hospital clinical engineering maintenance',
-    'Germany medical device application specialist clinical specialist technical support',
-    'Germany Hersteller Medizintechnik Karriere Servicetechniker Medizintechniker',
-    'Germany MATLAB Python OpenCV medical image processing engineer healthcare',
-    'Germany dental field service engineer medical equipment technical sales specialist',
+    'Germany Medizintechnik medical device biomedical equipment field service engineer technician Servicetechniker repair maintenance',
+    'Germany dental equipment Dentaltechnik Zahnarztpraxis CBCT panoramic intraoral X-ray service engineer technician',
+    'Germany medical imaging radiology DICOM image processing computer vision MATLAB OpenCV medical engineer',
+    'Germany ophthalmic ophthalmology OCT diagnostic equipment eye care device service engineer technician',
+    'Germany cardiac cardiology ECG EKG electrophysiology medical device service technician engineer',
+    'Germany medical device clinical application specialist technical support field service technical sales careers vacancy',
+    'Germany medical technology manufacturer careers Medizintechniker Ingenieur Servicetechniker application specialist',
 ]

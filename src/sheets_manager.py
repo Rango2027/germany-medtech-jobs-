@@ -2,26 +2,15 @@ import json
 import os
 import re
 from typing import Dict, List, Set
-from urllib.parse import urlsplit, urlunsplit
 import gspread
 from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 from openpyxl import Workbook
 from src.config import GOOGLE_SA_JSON, GOOGLE_SHEET_ID, HEADERS, REVIEW_HEADERS, REVIEW_TAB, TABS
+from src.job_rules import canonical_url
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
 META_TAB = "META"
-
-def canonical_url(url):
-    try:
-        p = urlsplit((url or "").strip())
-        host = (p.hostname or "").lower()
-        if host.startswith("www."):
-            host = host[4:]
-        path = re.sub(r"/+$", "", p.path) or "/"
-        return urlunsplit((p.scheme.lower(), host, path, "", "")).lower()
-    except ValueError:
-        return (url or "").strip().lower()
 
 class SheetsManager:
     def __init__(self):

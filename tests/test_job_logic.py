@@ -1,5 +1,4 @@
-from src.main import is_blocked_domain, is_job_candidate, is_expiry_valid
-from src.sheets_manager import canonical_url
+from src.job_rules import is_blocked_domain, is_job_candidate, is_expiry_valid, canonical_url
 
 def test_blocked_domains():
     assert is_blocked_domain("https://www.facebook.com/company/post")
