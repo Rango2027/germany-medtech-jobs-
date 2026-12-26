@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from urllib.parse import urlparse, urlsplit, urlunsplit
 import re
+from src.config import MIN_DAYS_BEFORE_EXPIRY, MIN_FIXED_EXPIRY_DATE
 
 BLOCKED_DOMAINS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "wikipedia.org")
 JOB_SIGNALS = ("job", "career", "vacancy", "apply", "bewerbung", "stellenangebot", "servicetechniker", "field service", "engineer", "technician", "specialist", "medizintechniker", "entwickler", "ingenieur")
@@ -22,8 +23,8 @@ def is_expiry_valid(value):
     try:
         expiry = datetime.strptime(value[:10], "%Y-%m-%d").date()
         today = datetime.now(timezone.utc).date()
-        fixed = datetime.strptime("2027-01-01", "%Y-%m-%d").date()
-        return expiry >= fixed and (expiry - today).days >= 3
+        fixed = datetime.strptime(MIN_FIXED_EXPIRY_DATE, "%Y-%m-%d").date()
+        return expiry >= fixed and (expiry - today).days >= MIN_DAYS_BEFORE_EXPIRY
     except ValueError:
         return True
 
