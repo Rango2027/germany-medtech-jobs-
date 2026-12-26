@@ -4,9 +4,15 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import requests
-from src.config import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_FREE_MODELS, OPENROUTER_MAX_INPUT_CHARS, OPENROUTER_MAX_OUTPUT_TOKENS
+from src.config import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_FREE_MODELS, OPENROUTER_MAX_INPUT_CHARS, OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_MAX_REQUESTS_PER_RUN
 
 log = logging.getLogger(__name__)
+RUN_STATS = {"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
+             "completion_tokens": 0, "total_tokens": 0, "models": []}
+
+def reset_run_stats():
+    RUN_STATS.update({"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
+                      "completion_tokens": 0, "total_tokens": 0, "models": []})
 VALID_CATEGORIES = ["MEDICAL EQUIPMENT", "DENTAL", "IMAGE PROCESSING & Computer Vision", "CARDIAC", "OPHTHALMIC"]
 AGGREGATORS = ("indeed.", "stepstone.", "linkedin.", "glassdoor.", "jooble.", "adzuna.", "jobrapido.", "careerjet.")
 
@@ -38,7 +44,7 @@ def _match_score(job):
     groups = [
         (("dental", "zahn", "cbct", "panor", "intraoral", "dentaltechnik"), 25),
         (("service", "repair", "maintenance", "servicetechniker", "field service", "troubleshoot", "electronic troubleshooting"), 25),
-        (("medical device", "medical equipment", "medizintechnik", "biomedical", "hospital equipment", "autoclave", "radiography"), 20),
+        (("medical device", "medical equipment", "medizintechnik", "biomedical", "hospital equipment", "dental equipment", "dental unit", "cbct", "intraoral", "autoclave", "radiography"), 20),
         (("cardiac", "ecg", "ekg", "ophthalm", "oct"), 15),
         (("matlab", "opencv", "computer vision", "image processing", "dicom"), 15),
     ]
@@ -67,6 +73,11 @@ Wikipedia page, social post, general career landing page or talent community.
 Do not infer Germany from the search query or language. Country must be evidenced by page text/location.
 Never invent company, city, dates, salary, skills, language levels, experience or visa support.
 Classify by actual duties, not incidental keywords. If evidence is incomplete, use REVIEW.
+Prioritize actual vacancy pages from the employer; distinguish employer career pages from aggregators.
+Look for hands-on installation, maintenance, calibration, repair, troubleshooting, field service,
+clinical applications, dental imaging/CBCT, intraoral radiography, autoclaves, OCT, ECG, DICOM,
+MATLAB and computer-vision duties. Do not claim visa sponsorship unless the page explicitly says so.
+Keep values concise; use unknown/Not specified rather than guessing.
 Return strict JSON only with keys:
 is_job_posting (boolean), confidence (0-100), verification_status (VERIFIED|REVIEW|REJECTED),
 review_reason, job_title, company, country, city,
@@ -84,20 +95,42 @@ Evidence:
     headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json",
                "HTTP-Referer": "https://github.com/Rango2027/germany-medtech-jobs-",
                "X-Title": "Germany MedTech Job Intelligence"}
+    attempted_models = 0
     for model in OPENROUTER_FREE_MODELS:
+        if RUN_STATS["requests"] >= OPENROUTER_MAX_REQUESTS_PER_RUN:
+            return _review_record(title, url, now, "OpenRouter per-run request budget exhausted; queued for next scheduled run.")
         try:
+            if attempted_models > 0:
+                RUN_STATS["fallback_requests"] += 1
+            attempted_models += 1
+            RUN_STATS["requests"] += 1
+            RUN_STATS["models"].append(model)
             response = requests.post(OPENROUTER_BASE_URL + "/chat/completions", headers=headers,
                 json={"model": model, "messages": [{"role": "user", "content": prompt}],
                       "temperature": 0, "max_tokens": OPENROUTER_MAX_OUTPUT_TOKENS}, timeout=35)
-            if response.status_code in (400, 404, 408, 429, 502, 503, 504):
+            if response.status_code == 429:
+                log.warning("OpenRouter rate limit reached on %s; stopping model fallback to preserve quota.", model)
+                break
+            if response.status_code in (400, 404, 408, 502, 503, 504):
                 log.warning("Free model %s unavailable: %s", model, response.status_code)
                 continue
             response.raise_for_status()
             body = response.json()
+            usage = body.get("usage") or {}
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                try:
+                    RUN_STATS[key] += int(usage.get(key) or 0)
+                except (TypeError, ValueError):
+                    pass
             data = _json_object(body["choices"][0]["message"]["content"])
             if not data:
+                log.warning("Model %s returned invalid JSON; trying next model.", model)
                 continue
-            if data.get("is_job_posting") is not True or str(data.get("verification_status", "")).upper() == "REJECTED":
+            required = ("is_job_posting", "confidence", "verification_status", "country", "company", "job_status")
+            if any(key not in data for key in required) or not isinstance(data.get("is_job_posting"), bool):
+                log.warning("Model %s omitted required verification fields; trying next model.", model)
+                continue
+            if data.get("is_job_posting") is False or str(data.get("verification_status", "")).upper() == "REJECTED":
                 return None
             country = str(data.get("country") or "").strip()
             company = str(data.get("company") or "").strip()
@@ -136,6 +169,7 @@ Evidence:
                 "visa_sponsorship": str(data.get("visa_sponsorship") or "Unknown")[:20],
                 "verification_date": now, "application_status": "Not Applied",
                 "candidate_match_score": 0, "verification_notes": str(data.get("verification_notes") or "")[:300],
+                "llm_model": model,
             }
             job["candidate_match_score"] = _match_score(job)
             return None if job["job_status"].lower() == "expired" else job

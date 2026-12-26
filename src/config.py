@@ -8,9 +8,14 @@ FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "").strip()
 FIRECRAWL_BASE_URL = os.environ.get("FIRECRAWL_BASE_URL", "https://api.firecrawl.dev/v1").rstrip("/")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
-OPENROUTER_FREE_MODELS = _csv("OPENROUTER_FREE_MODELS", "openrouter/free")
-OPENROUTER_MAX_OUTPUT_TOKENS = int(os.environ.get("OPENROUTER_MAX_OUTPUT_TOKENS", "420"))
-OPENROUTER_MAX_INPUT_CHARS = int(os.environ.get("OPENROUTER_MAX_INPUT_CHARS", "2600"))
+OPENROUTER_FREE_MODELS = _csv(
+    "OPENROUTER_FREE_MODELS",
+    "qwen/qwen3.8-27b:free,nvidia/nemotron-3-ultra:free,z-ai/glm-5.3:free",
+)
+OPENROUTER_MAX_OUTPUT_TOKENS = int(os.environ.get("OPENROUTER_MAX_OUTPUT_TOKENS", "600"))
+# Leave headroom below OpenRouter free-variant daily request limits.
+OPENROUTER_MAX_REQUESTS_PER_RUN = int(os.environ.get("OPENROUTER_MAX_REQUESTS_PER_RUN", "45"))
+OPENROUTER_MAX_INPUT_CHARS = int(os.environ.get("OPENROUTER_MAX_INPUT_CHARS", "3600"))
 GOOGLE_SHEET_ID = os.environ.get("GOOGLE_SHEET_ID", "").strip()
 GOOGLE_SA_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -26,7 +31,7 @@ REQUEST_TIMEOUT = int(os.environ.get("REQUEST_TIMEOUT", "35"))
 TABS = ["ALL JOBS", "MEDICAL EQUIPMENT", "DENTAL", "IMAGE PROCESSING & Computer Vision", "CARDIAC", "OPHTHALMIC"]
 REVIEW_TAB = "REVIEW QUEUE"
 BASE_HEADERS = ["Published Date & Time", "Job Title", "Company", "Location", "Category", "Salary", "Published Date", "Job URL", "Required Skills", "Experience", "German Level", "English Level", "Job Status", "First Seen", "Last Checked"]
-ADDED_HEADERS = ["Verified Company", "Actual Country", "City", "Official Job URL", "Source Type", "Job Family", "Seniority", "Visa Sponsorship", "Verification Date", "Application Status", "Candidate Match Score", "Verification Notes"]
+ADDED_HEADERS = ["Verified Company", "Actual Country", "City", "Official Job URL", "Source Type", "Job Family", "Seniority", "Visa Sponsorship", "Verification Date", "Application Status", "Candidate Match Score", "Verification Notes", "Verification Status", "LLM Model"]
 HEADERS = BASE_HEADERS + ADDED_HEADERS
 REVIEW_HEADERS = HEADERS + ["Review Reason", "Review Status"]
 SEARCH_QUERIES = [

@@ -4,7 +4,7 @@ from typing import Dict, List
 from zoneinfo import ZoneInfo
 from src.config import INITIAL_START_DATE, MAX_NEW_SCRAPES_PER_RUN, MAX_CANDIDATES_PER_RUN, MIN_DAYS_BEFORE_EXPIRY, MIN_FIXED_EXPIRY_DATE, SEARCH_QUERIES
 from src.firecrawl_client import FirecrawlClient
-from src.llm_extractor import extract_job_data
+from src.llm_extractor import extract_job_data, RUN_STATS, reset_run_stats
 from src.sheets_manager import SheetsManager
 from src.job_rules import is_blocked_domain, is_job_candidate, is_expiry_valid, canonical_url
 from src.telegram_notifier import send_excel_to_topic
@@ -29,7 +29,8 @@ def build_row(job: Dict, now: str) -> List[str]:
         job.get("job_family") or "", job.get("seniority") or "Unknown",
         job.get("visa_sponsorship") or "Unknown", job.get("verification_date") or now,
         job.get("application_status") or "Not Applied", str(job.get("candidate_match_score", 0)),
-        job.get("verification_notes") or "",
+        job.get("verification_notes") or "", job.get("verification_status") or "VERIFIED",
+        job.get("llm_model") or "",
     ]
     return base + extra
 
@@ -37,6 +38,7 @@ def build_review_row(job, now):
     return build_row(job, now) + [job.get("review_reason") or "Insufficient evidence", "Pending"]
 
 def main():
+    reset_run_stats()
     now = datetime.now(timezone.utc)
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     tehran = datetime.now(ZoneInfo("Asia/Tehran"))
@@ -125,19 +127,30 @@ def main():
         "last_search_calls": str(firecrawl.stats["search_calls"]), "last_scrape_calls": str(firecrawl.stats["scrape_calls"]),
         "last_candidates": str(candidates), "last_verified": str(verified), "last_review": str(reviewed),
         "last_firecrawl_errors": str(firecrawl.stats["errors"]),
+        "last_openrouter_requests": str(RUN_STATS["requests"]),
+        "last_openrouter_fallback_requests": str(RUN_STATS["fallback_requests"]),
+        "last_openrouter_prompt_tokens": str(RUN_STATS["prompt_tokens"]),
+        "last_openrouter_completion_tokens": str(RUN_STATS["completion_tokens"]),
+        "last_openrouter_total_tokens": str(RUN_STATS["total_tokens"]),
+        "last_openrouter_models": ",".join(dict.fromkeys(RUN_STATS["models"])),
     })
     if review_rows:
         sheets.insert_review_rows(review_rows)
-    if not new_rows:
-        log.info("No verified jobs. review=%d stats=%s", reviewed, firecrawl.stats)
-        return
-    sheets.insert_jobs_top("ALL JOBS", new_rows)
-    for category, rows in buckets.items():
-        sheets.insert_jobs_top(category, rows)
+    if new_rows:
+        sheets.insert_jobs_top("ALL JOBS", new_rows)
+        for category, rows in buckets.items():
+            sheets.insert_jobs_top(category, rows)
+    else:
+        log.info("No new verified jobs. review=%d stats=%s", reviewed, firecrawl.stats)
+
+    # Export and publish the current complete workbook on every scheduled run,
+    # including zero-new-job days, so Telegram always reflects the live Sheet structure.
     xlsx = f"exports/Job_Seeking_in_Germany_{tehran_date}.xlsx"
     sheets.export_all_sheets_to_xlsx(xlsx)
+    models_used = ",".join(dict.fromkeys(RUN_STATS["models"])) or "none"
     caption = (f"Germany MedTech Job Intelligence\nDate (Tehran): {tehran_str}\nVerified new jobs: {verified}\n"
-               f"Needs review: {reviewed}\nFirecrawl search/scrape: {firecrawl.stats['search_calls']}/{firecrawl.stats['scrape_calls']}")
+               f"Needs review: {reviewed}\nFirecrawl search/scrape: {firecrawl.stats['search_calls']}/{firecrawl.stats['scrape_calls']}\n"
+               f"OpenRouter calls/tokens: {RUN_STATS['requests']}/{RUN_STATS['total_tokens']}\nModels: {models_used}")
     send_excel_to_topic(xlsx, caption)
 
 if __name__ == "__main__":
