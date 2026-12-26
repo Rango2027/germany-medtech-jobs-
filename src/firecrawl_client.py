@@ -1,89 +1,95 @@
+import logging
 import time
 from typing import Dict, List
 import requests
-from src.config import FIRECRAWL_API_KEY, FIRECRAWL_BASE_URL, MAX_RESULTS_PER_QUERY
+from src.config import FIRECRAWL_API_KEY, FIRECRAWL_BASE_URL, MAX_RESULTS_PER_QUERY, REQUEST_TIMEOUT
 
+log = logging.getLogger(__name__)
 
 class FirecrawlClient:
     def __init__(self):
         if not FIRECRAWL_API_KEY:
-            raise ValueError("FIRECRAWL_API_KEY is missing in environment secrets.")
-        self.headers = {
-            "Authorization": f"Bearer {FIRECRAWL_API_KEY}",
-            "Content-Type": "application/json",
-        }
+            raise ValueError("FIRECRAWL_API_KEY is missing.")
+        self.headers = {"Authorization": f"Bearer {FIRECRAWL_API_KEY}", "Content-Type": "application/json"}
         base = FIRECRAWL_BASE_URL.rstrip("/")
         if base.endswith("/v1"):
             self.base_urls = [base, base[:-3] + "/v2"]
         elif base.endswith("/v2"):
             self.base_urls = [base, base[:-3] + "/v1"]
         else:
-            self.base_urls = [f"{base}/v2", f"{base}/v1"]
+            self.base_urls = [base + "/v2", base + "/v1"]
+        self.stats = {"search_calls": 0, "scrape_calls": 0, "rate_limits": 0, "errors": 0}
+
+    def _post(self, url, payload):
+        for attempt in range(2):
+            response = requests.post(url, headers=self.headers, json=payload, timeout=REQUEST_TIMEOUT)
+            if response.status_code == 429:
+                self.stats["rate_limits"] += 1
+                if attempt == 0:
+                    try:
+                        time.sleep(min(max(float(response.headers.get("Retry-After", "3")), 1), 8))
+                    except ValueError:
+                        time.sleep(3)
+                    continue
+            return response
+        return response
 
     def search_jobs(self, query: str, since_date: str) -> List[Dict]:
-        payload = {
-            "query": f"{query} job posting after:{since_date}",
-            "limit": MAX_RESULTS_PER_QUERY,
-            "lang": "en",
-            "country": "DE",
-        }
-
-        for base_url in self.base_urls:
-            url = f"{base_url}/search"
+        payload = {"query": f"{query} job OR careers OR vacancy after:{since_date}", "limit": MAX_RESULTS_PER_QUERY, "lang": "en", "country": "DE"}
+        for base in self.base_urls:
+            self.stats["search_calls"] += 1
             try:
-                resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
-                if resp.status_code == 410:
-                    print(f"[WARN] Endpoint gone ({url}), trying next API version...")
+                response = self._post(base + "/search", payload)
+                if response.status_code == 410:
                     continue
-                if resp.status_code == 429:
-                    time.sleep(10)
-                    return []
-                resp.raise_for_status()
-                data = resp.json()
+                response.raise_for_status()
+                body = response.json()
+                data = body.get("data", body) if isinstance(body, dict) else {}
+                if isinstance(data, list):
+                    return data
                 if isinstance(data, dict):
-                    if isinstance(data.get("data"), list):
-                        return data["data"]
-                    inner = data.get("data") or {}
-                    if isinstance(inner, dict) and isinstance(inner.get("web"), list):
-                        return inner["web"]
+                    for key in ("web", "results"):
+                        if isinstance(data.get(key), list):
+                            return data[key]
                 return []
-            except Exception as e:
-                print(f"[ERROR] Firecrawl search failed on {url} for '{query}': {e}")
-
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                self.stats["errors"] += 1
+                log.warning("Firecrawl search failed: %s", exc)
         return []
 
-    def scrape_job_page(self, job_url: str) -> str:
-        payload = {
-            "url": job_url,
-            "formats": ["markdown"],
-            "onlyMainContent": True,
-        }
-
-        for base_url in self.base_urls:
-            url = f"{base_url}/scrape"
+    def scrape_job_page(self, url: str) -> str:
+        payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}
+        for base in self.base_urls:
+            self.stats["scrape_calls"] += 1
             try:
-                resp = requests.post(url, headers=self.headers, json=payload, timeout=45)
-                if resp.status_code == 410:
+                response = self._post(base + "/scrape", payload)
+                if response.status_code == 410:
                     continue
-                if resp.status_code == 429:
-                    time.sleep(10)
-                    return ""
-                resp.raise_for_status()
-                data = resp.json().get("data") or {}
-                return data.get("markdown") or ""
-            except Exception as e:
-                print(f"[WARN] Firecrawl scrape failed on {url} for {job_url}: {e}")
-
+                response.raise_for_status()
+                data = response.json().get("data") or {}
+                return data.get("markdown") or data.get("content") or ""
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                self.stats["errors"] += 1
+                log.warning("Firecrawl scrape failed for %s: %s", url, exc)
         return ""
 
     @staticmethod
-    def check_url_active(job_url: str) -> str:
+    def check_url_active(url: str) -> str:
         try:
-            resp = requests.head(job_url, allow_redirects=True, timeout=10)
-            if resp.status_code in (404, 410):
+            response = requests.head(url, allow_redirects=True, timeout=10, headers={"User-Agent": "Mozilla/5.0 (compatible; JobVerifier/1.0)"})
+            if response.status_code in (404, 410):
                 return "Expired"
-            if resp.status_code == 200:
+            if 200 <= response.status_code < 400:
                 return "Active"
             return "Unknown"
-        except Exception:
+        except requests.RequestException:
             return "Unknown"
+
+    @staticmethod
+    def is_http_url(url: str) -> bool:
+        from urllib.parse import urlparse
+        try:
+            p = urlparse(url)
+            return p.scheme in ("http", "https") and bool(p.hostname)
+        except ValueError:
+            return False
