@@ -146,15 +146,16 @@ def main():
     })
     if review_rows:
         sheets.insert_review_rows(review_rows)
-    if new_rows:
-        sheets.insert_jobs_top("ALL JOBS", new_rows)
-        for category, rows in buckets.items():
-            sheets.insert_jobs_top(category, rows)
-    else:
-        log.info("No new verified jobs. review=%d stats=%s", reviewed, firecrawl.stats)
+    if not new_rows:
+        log.info("No new verified job reports; Telegram delivery skipped. review=%d stats=%s", reviewed, firecrawl.stats)
+        return
 
-    # Export and publish the current complete workbook on every scheduled run,
-    # including zero-new-job days, so Telegram always reflects the live Sheet structure.
+    sheets.insert_jobs_top("ALL JOBS", new_rows)
+    for category, rows in buckets.items():
+        sheets.insert_jobs_top(category, rows)
+
+    # Send the complete current workbook only when at least one new verified
+    # job report was found. Never send a no-results/empty notification.
     xlsx = f"exports/Job_Seeking_in_Germany_{tehran_date}.xlsx"
     sheets.export_all_sheets_to_xlsx(xlsx)
     models_used = ",".join(dict.fromkeys(RUN_STATS["models"])) or "none"
