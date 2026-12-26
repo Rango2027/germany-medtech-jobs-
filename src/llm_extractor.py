@@ -37,8 +37,8 @@ def _match_score(job):
     text = " ".join(str(job.get(k, "")) for k in ("job_title", "required_skills", "job_family", "category")).lower()
     groups = [
         (("dental", "zahn", "cbct", "panor", "intraoral", "dentaltechnik"), 25),
-        (("service", "repair", "maintenance", "servicetechniker", "field service", "troubleshoot"), 25),
-        (("medical device", "medizintechnik", "biomedical", "hospital equipment"), 20),
+        (("service", "repair", "maintenance", "servicetechniker", "field service", "troubleshoot", "electronic troubleshooting"), 25),
+        (("medical device", "medical equipment", "medizintechnik", "biomedical", "hospital equipment", "autoclave", "radiography"), 20),
         (("cardiac", "ecg", "ekg", "ophthalm", "oct"), 15),
         (("matlab", "opencv", "computer vision", "image processing", "dicom"), 15),
     ]
@@ -88,8 +88,7 @@ Evidence:
         try:
             response = requests.post(OPENROUTER_BASE_URL + "/chat/completions", headers=headers,
                 json={"model": model, "messages": [{"role": "user", "content": prompt}],
-                      "temperature": 0, "max_tokens": OPENROUTER_MAX_OUTPUT_TOKENS,
-                      "response_format": {"type": "json_object"}}, timeout=35)
+                      "temperature": 0, "max_tokens": OPENROUTER_MAX_OUTPUT_TOKENS}, timeout=35)
             if response.status_code in (400, 404, 408, 429, 502, 503, 504):
                 log.warning("Free model %s unavailable: %s", model, response.status_code)
                 continue
