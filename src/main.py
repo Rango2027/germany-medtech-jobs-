@@ -73,7 +73,8 @@ def main():
             if not url or not firecrawl.is_http_url(url) or is_blocked_domain(url):
                 continue
             key = canonical_url(url)
-            if key in existing or key in seen or key in review_seen or not is_job_candidate(item, url):
+            # Review-queue entries are rechecked on future runs; only ALL JOBS suppresses reprocessing.
+            if key in existing or key in seen or not is_job_candidate(item, url):
                 continue
             candidates += 1
             title = str(item.get("title") or "").strip()
@@ -110,6 +111,7 @@ def main():
             if link_state == "Unknown":
                 job["job_status"] = "Unknown"
                 job["verification_notes"] = (job.get("verification_notes", "") + " HEAD status inconclusive.").strip()
+            sheets.mark_review_promoted(url)
             row = build_row(job, now_str)
             new_rows.append(row)
             buckets.setdefault(job["category"], []).append(row)

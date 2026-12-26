@@ -62,6 +62,16 @@ class SheetsManager:
         col = HEADERS.index("Job URL") + 1
         return {canonical_url(x) for x in self.spreadsheet.worksheet(REVIEW_TAB).col_values(col)[1:] if x.strip()}
 
+    def mark_review_promoted(self, job_url: str):
+        ws = self.spreadsheet.worksheet(REVIEW_TAB)
+        url_col = HEADERS.index("Job URL") + 1
+        status_col = len(REVIEW_HEADERS)
+        target = canonical_url(job_url)
+        for row_num, value in enumerate(ws.col_values(url_col)[1:], start=2):
+            if canonical_url(value) == target:
+                ws.update_cell(row_num, status_col, "Promoted to ALL JOBS")
+                break
+
     def get_latest_seen_date(self):
         vals = self.spreadsheet.worksheet("ALL JOBS").col_values(1)[1:]
         dates = [x[:10] for x in vals if len(x) >= 10 and x[:4].isdigit()]
