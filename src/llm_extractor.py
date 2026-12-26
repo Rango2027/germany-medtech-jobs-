@@ -4,15 +4,20 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import requests
-from src.config import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_FREE_MODELS, OPENROUTER_MAX_INPUT_CHARS, OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_MAX_REQUESTS_PER_RUN
+from src.config import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_FREE_MODELS, OPENROUTER_MAX_INPUT_CHARS, OPENROUTER_MAX_OUTPUT_TOKENS, OPENROUTER_MAX_REQUESTS_PER_DAY
 
 log = logging.getLogger(__name__)
 RUN_STATS = {"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
-             "completion_tokens": 0, "total_tokens": 0, "models": []}
+             "completion_tokens": 0, "total_tokens": 0, "models": [],
+             "request_limit": OPENROUTER_MAX_REQUESTS_PER_DAY}
 
 def reset_run_stats():
     RUN_STATS.update({"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
-                      "completion_tokens": 0, "total_tokens": 0, "models": []})
+                      "completion_tokens": 0, "total_tokens": 0, "models": [],
+                      "request_limit": OPENROUTER_MAX_REQUESTS_PER_DAY})
+
+def set_request_limit(limit):
+    RUN_STATS["request_limit"] = max(0, int(limit))
 VALID_CATEGORIES = ["MEDICAL EQUIPMENT", "DENTAL", "IMAGE PROCESSING & Computer Vision", "CARDIAC", "OPHTHALMIC"]
 AGGREGATORS = ("indeed.", "stepstone.", "linkedin.", "glassdoor.", "jooble.", "adzuna.", "jobrapido.", "careerjet.")
 
@@ -97,7 +102,7 @@ Evidence:
                "X-Title": "Germany MedTech Job Intelligence"}
     attempted_models = 0
     for model in OPENROUTER_FREE_MODELS:
-        if RUN_STATS["requests"] >= OPENROUTER_MAX_REQUESTS_PER_RUN:
+        if RUN_STATS["requests"] >= RUN_STATS["request_limit"]:
             return _review_record(title, url, now, "OpenRouter per-run request budget exhausted; queued for next scheduled run.")
         try:
             if attempted_models > 0:

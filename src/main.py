@@ -2,9 +2,9 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List
 from zoneinfo import ZoneInfo
-from src.config import INITIAL_START_DATE, MAX_NEW_SCRAPES_PER_RUN, MAX_CANDIDATES_PER_RUN, MIN_DAYS_BEFORE_EXPIRY, MIN_FIXED_EXPIRY_DATE, SEARCH_QUERIES
+from src.config import INITIAL_START_DATE, MAX_NEW_SCRAPES_PER_RUN, MAX_CANDIDATES_PER_RUN, MIN_DAYS_BEFORE_EXPIRY, MIN_FIXED_EXPIRY_DATE, SEARCH_QUERIES, OPENROUTER_MAX_REQUESTS_PER_DAY
 from src.firecrawl_client import FirecrawlClient
-from src.llm_extractor import extract_job_data, RUN_STATS, reset_run_stats
+from src.llm_extractor import extract_job_data, RUN_STATS, reset_run_stats, set_request_limit
 from src.sheets_manager import SheetsManager
 from src.job_rules import is_blocked_domain, is_job_candidate, is_expiry_valid, canonical_url
 from src.telegram_notifier import send_excel_to_topic
@@ -45,6 +45,13 @@ def main():
     tehran_date, tehran_str = tehran.strftime("%Y-%m-%d"), tehran.strftime("%Y-%m-%d %H:%M:%S")
     sheets, firecrawl = SheetsManager(), FirecrawlClient()
     meta = sheets.get_meta_state()
+    # Persist the free-tier request budget across repeated manual/scheduled runs
+    # in the same Tehran calendar day; one account-wide daily allowance is shared.
+    try:
+        daily_used = int(meta.get("openrouter_requests_today", "0")) if meta.get("openrouter_budget_date_tehran") == tehran_date else 0
+    except ValueError:
+        daily_used = 0
+    set_request_limit(max(0, OPENROUTER_MAX_REQUESTS_PER_DAY - daily_used))
     try:
         start = int(meta.get("next_query_index", "0")) % len(SEARCH_QUERIES)
     except (ValueError, ZeroDivisionError):
@@ -133,6 +140,9 @@ def main():
         "last_openrouter_completion_tokens": str(RUN_STATS["completion_tokens"]),
         "last_openrouter_total_tokens": str(RUN_STATS["total_tokens"]),
         "last_openrouter_models": ",".join(dict.fromkeys(RUN_STATS["models"])),
+        "last_openrouter_request_limit": str(RUN_STATS["request_limit"]),
+        "openrouter_budget_date_tehran": tehran_date,
+        "openrouter_requests_today": str(daily_used + RUN_STATS["requests"]),
     })
     if review_rows:
         sheets.insert_review_rows(review_rows)

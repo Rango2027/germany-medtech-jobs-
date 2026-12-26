@@ -14,7 +14,7 @@ OPENROUTER_FREE_MODELS = _csv(
 )
 OPENROUTER_MAX_OUTPUT_TOKENS = int(os.environ.get("OPENROUTER_MAX_OUTPUT_TOKENS", "600"))
 # Leave headroom below OpenRouter free-variant daily request limits.
-OPENROUTER_MAX_REQUESTS_PER_RUN = int(os.environ.get("OPENROUTER_MAX_REQUESTS_PER_RUN", "45"))
+OPENROUTER_MAX_REQUESTS_PER_DAY = int(os.environ.get("OPENROUTER_MAX_REQUESTS_PER_DAY", "45"))
 OPENROUTER_MAX_INPUT_CHARS = int(os.environ.get("OPENROUTER_MAX_INPUT_CHARS", "3600"))
 GOOGLE_SHEET_ID = os.environ.get("GOOGLE_SHEET_ID", "").strip()
 GOOGLE_SA_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()

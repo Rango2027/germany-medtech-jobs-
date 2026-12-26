@@ -16,7 +16,7 @@ This is an engineering priority based on current OpenRouter model descriptions a
 - One valid model response ends processing for that candidate. REVIEW is a valid result and does not trigger another model call.
 - The next model is called only if the previous endpoint fails, returns invalid JSON, or omits required verification fields.
 - Input evidence is capped at 3,600 characters and output at 600 tokens to avoid truncation of the structured record while limiting token use.
-- A hard ceiling of 45 OpenRouter requests per run leaves headroom below the published 50-requests/day free-variant limit. If the ceiling is reached, remaining candidates go to REVIEW for the next scheduled run.
+- A persistent ceiling of 45 OpenRouter requests per Tehran calendar day leaves headroom below the published 50-requests/day free-variant limit. The count is stored in the META tab, so multiple manual/scheduled runs on the same day share one budget. If the ceiling is reached, remaining candidates go to REVIEW for the next scheduled run.
 - HTTP 429 stops model fallback immediately; retrying other models after a rate limit can consume more of the daily request allowance.
 - API-reported prompt/completion/total token counts, model names, and fallback calls are written to META for each run. If the provider omits usage, the reported count may be zero and is not an estimate.
 
