@@ -2,9 +2,13 @@ name: Daily Germany MedTech Job Scraper
 
 on:
   schedule:
-    # هر روز راس ساعت 11:00 صبح به وقت تهران (07:30 UTC)
+    # Daily at 11:00 Tehran time (07:30 UTC)
     - cron: "30 7 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: germany-medtech-job-scraper
+  cancel-in-progress: false
 
 jobs:
   scrape-and-update:
@@ -12,15 +16,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
       - name: Install dependencies
-        run: pip install -r requirements.txt
-
+        run: |
+          pip install -r requirements.txt
+          pip install pytest
+      - name: Run unit tests
+        run: pytest -q
       - name: Run job scraper
         env:
           FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}

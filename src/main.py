@@ -1,185 +1,168 @@
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timezone, timedelta
 from typing import Dict, List
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
-from src.config import (
-    INITIAL_START_DATE,
-    MAX_NEW_SCRAPES_PER_RUN,
-    MIN_DAYS_BEFORE_EXPIRY,
-    MIN_FIXED_EXPIRY_DATE,
-    SEARCH_QUERIES,
-)
+from src.config import INITIAL_START_DATE, MAX_NEW_SCRAPES_PER_RUN, MAX_CANDIDATES_PER_RUN, MIN_DAYS_BEFORE_EXPIRY, MIN_FIXED_EXPIRY_DATE, SEARCH_QUERIES, OPENROUTER_MAX_REQUESTS_PER_DAY
 from src.firecrawl_client import FirecrawlClient
-from src.llm_extractor import extract_job_data
+from src.llm_extractor import extract_job_data, RUN_STATS, reset_run_stats, set_request_limit
 from src.sheets_manager import SheetsManager
+from src.job_rules import is_blocked_domain, is_job_candidate, is_expiry_valid, canonical_url
 from src.telegram_notifier import send_excel_to_topic
 
-CLOSED_MARKERS = [
-    "no longer accepting",
-    "position filled",
-    "job closed",
-    "bewerbungsfrist abgelaufen",
-    "stelle besetzt",
-    "nicht mehr verfügbar",
-]
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
+CLOSED_MARKERS = ["no longer accepting", "position filled", "job closed", "bewerbungsfrist abgelaufen", "stelle besetzt", "nicht mehr verfügbar"]
 
-BLOCKED_SCRAPE_DOMAINS = (
-    "linkedin.com",
-    "facebook.com",
-    "instagram.com",
-)
-
-
-def is_blocked_domain(url: str) -> bool:
-    try:
-        host = (urlparse(url).hostname or "").lower()
-        return any(host == d or host.endswith(f".{d}") for d in BLOCKED_SCRAPE_DOMAINS)
-    except Exception:
-        return False
-
-
-def is_expiry_valid(expiry_date_str: str) -> bool:
-    if not expiry_date_str or expiry_date_str.strip().lower() in ("unknown", "not specified", "none", ""):
-        return True
-    try:
-        exp = datetime.strptime(expiry_date_str[:10], "%Y-%m-%d").date()
-        today = datetime.now(timezone.utc).date()
-        min_fixed = datetime.strptime(MIN_FIXED_EXPIRY_DATE, "%Y-%m-%d").date()
-        if exp < min_fixed:
-            return False
-        if (exp - today).days < MIN_DAYS_BEFORE_EXPIRY:
-            return False
-        return True
-    except Exception:
-        return True
-
-
-def build_row(job: Dict, now_str: str) -> List[str]:
-    return [
-        job["published_datetime"],
-        job["job_title"],
-        job["company"],
-        job["location"],
-        job["category"],
-        job["salary"],
-        job["published_date"],
-        job["job_url"],
-        job["required_skills"],
-        job["experience"],
-        job["german_level"],
-        job["english_level"],
-        job["job_status"],
-        now_str,
-        now_str,
+def build_row(job: Dict, now: str) -> List[str]:
+    base = [
+        job.get("published_datetime") or "", job.get("job_title") or "",
+        job.get("company") or "Unverified", job.get("location") or "Unverified",
+        job.get("category") or "MEDICAL EQUIPMENT", job.get("salary") or "Not specified",
+        job.get("published_date") or "unknown", job.get("job_url") or "",
+        job.get("required_skills") or "", job.get("experience") or "Not specified",
+        job.get("german_level") or "Not specified", job.get("english_level") or "Not specified",
+        job.get("job_status") or "Unknown", now, now,
     ]
+    extra = [
+        job.get("verified_company") or "", job.get("actual_country") or "", job.get("city") or "",
+        job.get("official_job_url") or job.get("job_url") or "", job.get("source_type") or "",
+        job.get("job_family") or "", job.get("seniority") or "Unknown",
+        job.get("visa_sponsorship") or "Unknown", job.get("verification_date") or now,
+        job.get("application_status") or "Not Applied", str(job.get("candidate_match_score", 0)),
+        job.get("verification_notes") or "", job.get("verification_status") or "VERIFIED",
+        job.get("llm_model") or "",
+    ]
+    return base + extra
 
+def build_review_row(job, now):
+    return build_row(job, now) + [job.get("review_reason") or "Insufficient evidence", "Pending"]
 
 def main():
-    now_utc_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    tehran_now = datetime.now(ZoneInfo("Asia/Tehran"))
-    tehran_date_str = tehran_now.strftime("%Y-%m-%d")
-    tehran_dt_str = tehran_now.strftime("%Y-%m-%d %H:%M:%S")
-
-    sheets = SheetsManager()
-    firecrawl = FirecrawlClient()
-
+    reset_run_stats()
+    now = datetime.now(timezone.utc)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    tehran = datetime.now(ZoneInfo("Asia/Tehran"))
+    tehran_date, tehran_str = tehran.strftime("%Y-%m-%d"), tehran.strftime("%Y-%m-%d %H:%M:%S")
+    sheets, firecrawl = SheetsManager(), FirecrawlClient()
     meta = sheets.get_meta_state()
+    # Persist the free-tier request budget across repeated manual/scheduled runs
+    # in the same Tehran calendar day; one account-wide daily allowance is shared.
     try:
-        start_idx = int(meta.get("next_query_index", "0")) % len(SEARCH_QUERIES)
+        daily_used = int(meta.get("openrouter_requests_today", "0")) if meta.get("openrouter_budget_date_tehran") == tehran_date else 0
     except ValueError:
-        start_idx = 0
+        daily_used = 0
+    set_request_limit(max(0, OPENROUTER_MAX_REQUESTS_PER_DAY - daily_used))
+    try:
+        start = int(meta.get("next_query_index", "0")) % len(SEARCH_QUERIES)
+    except (ValueError, ZeroDivisionError):
+        start = 0
+    saved = meta.get("resume_since_date") or sheets.get_latest_seen_date() or INITIAL_START_DATE
+    try:
+        saved_date = datetime.strptime(saved[:10], "%Y-%m-%d").date()
+        since = min(saved_date, now.date() - timedelta(days=14)).isoformat()
+    except ValueError:
+        since = (now.date() - timedelta(days=30)).isoformat()
 
-    latest_seen_date = sheets.get_latest_seen_date()
-    since_date = meta.get("resume_since_date") or latest_seen_date or INITIAL_START_DATE
-    print(f"[INFO] Resuming from query_index={start_idx}, since_date={since_date}")
+    existing = sheets.get_existing_urls()
+    seen, review_seen = set(), sheets.get_review_urls()
+    new_rows, review_rows, buckets = [], [], {}
+    candidates = verified = reviewed = scrape_count = 0
+    next_index = start
+    ordered = SEARCH_QUERIES[start:] + SEARCH_QUERIES[:start]
 
-    existing_urls = sheets.get_existing_urls()
-    ordered_queries = SEARCH_QUERIES[start_idx:] + SEARCH_QUERIES[:start_idx]
-
-    all_new_rows: List[List[str]] = []
-    category_buckets: Dict[str, List[List[str]]] = {}
-    scraped_count = 0
-    hit_cap = False
-    next_query_index = 0
-
-    for offset, query in enumerate(ordered_queries):
-        actual_idx = (start_idx + offset) % len(SEARCH_QUERIES)
-        results = firecrawl.search_jobs(query, since_date)
-
+    for offset, query in enumerate(ordered):
+        index = (start + offset) % len(SEARCH_QUERIES)
+        next_index = (index + 1) % len(SEARCH_QUERIES)
+        results = firecrawl.search_jobs(query, since)
+        log.info("Search query %d/%d returned %d hits", offset + 1, len(ordered), len(results))
         for item in results:
-            url = (item.get("url") or "").strip()
-            if not url:
+            if candidates >= MAX_CANDIDATES_PER_RUN:
+                break
+            url = str(item.get("url") or "").strip()
+            if not url or not firecrawl.is_http_url(url) or is_blocked_domain(url):
                 continue
-            url_key = url.lower()
-            if url_key in existing_urls or is_blocked_domain(url):
+            key = canonical_url(url)
+            # Review-queue entries are rechecked on future runs; only ALL JOBS suppresses reprocessing.
+            if key in existing or key in seen or not is_job_candidate(item, url):
                 continue
-
-            if firecrawl.check_url_active(url) == "Expired":
+            candidates += 1
+            title = str(item.get("title") or "").strip()
+            content = str(item.get("markdown") or item.get("description") or "")
+            if len(content.strip()) < 450 and scrape_count < MAX_NEW_SCRAPES_PER_RUN:
+                page = firecrawl.scrape_job_page(url)
+                scrape_count += 1
+                if len(page.strip()) > len(content.strip()):
+                    content = page
+            if any(marker in content.lower() for marker in CLOSED_MARKERS):
                 continue
-
-            markdown = item.get("markdown") or item.get("description") or ""
-            if len(markdown) < 200:
-                if scraped_count >= MAX_NEW_SCRAPES_PER_RUN:
-                    hit_cap = True
-                    next_query_index = actual_idx
-                    print("[INFO] Reached per-run scrape cap; saving checkpoint for next run.")
-                    break
-                markdown = firecrawl.scrape_job_page(url) or markdown
-                scraped_count += 1
-
-            low_text = markdown.lower()
-            if any(marker in low_text for marker in CLOSED_MARKERS):
-                continue
-
-            title = item.get("title") or ""
-            job = extract_job_data(title, url, markdown)
+            job = extract_job_data(title, url, content)
             if not job:
                 continue
-            if job["job_status"].strip().lower() == "expired":
+            seen.add(key)
+            if job.get("verification_status") != "VERIFIED":
+                if key not in review_seen:
+                    review_rows.append(build_review_row(job, now_str))
+                    review_seen.add(key)
+                reviewed += 1
                 continue
-            if not is_expiry_valid(job.get("expiration_date", "")):
+            if str(job.get("actual_country", "")).lower() not in ("germany", "de", "deutschland"):
+                job["review_reason"] = "Country is not explicitly verified as Germany."
+                if key not in review_seen:
+                    review_rows.append(build_review_row(job, now_str))
+                    review_seen.add(key)
+                reviewed += 1
                 continue
-
-            row = build_row(job, now_utc_str)
-            existing_urls.add(url_key)
-            all_new_rows.append(row)
-            category_buckets.setdefault(job["category"], []).append(row)
-
-        if hit_cap:
+            if job.get("job_status", "").lower() == "expired" or not is_expiry_valid(job.get("expiration_date", "unknown")):
+                continue
+            link_state = firecrawl.check_url_active(url)
+            if link_state == "Expired":
+                continue
+            if link_state == "Unknown":
+                job["job_status"] = "Unknown"
+                job["verification_notes"] = (job.get("verification_notes", "") + " HEAD status inconclusive.").strip()
+            sheets.mark_review_promoted(url)
+            row = build_row(job, now_str)
+            new_rows.append(row)
+            buckets.setdefault(job["category"], []).append(row)
+            existing.add(key)
+            verified += 1
+        if candidates >= MAX_CANDIDATES_PER_RUN:
             break
 
-    if not all_new_rows:
-        sheets.update_meta_state({
-            "next_query_index": str(next_query_index),
-            "resume_since_date": since_date,
-            "last_run_tehran": tehran_dt_str,
-        })
-        print("[DONE] 0 new active jobs found. Sheet NOT updated and Telegram message skipped.")
+    sheets.update_meta_state({
+        "next_query_index": str(next_index), "resume_since_date": since, "last_run_tehran": tehran_str,
+        "last_search_calls": str(firecrawl.stats["search_calls"]), "last_scrape_calls": str(firecrawl.stats["scrape_calls"]),
+        "last_candidates": str(candidates), "last_verified": str(verified), "last_review": str(reviewed),
+        "last_firecrawl_errors": str(firecrawl.stats["errors"]),
+        "last_openrouter_requests": str(RUN_STATS["requests"]),
+        "last_openrouter_fallback_requests": str(RUN_STATS["fallback_requests"]),
+        "last_openrouter_prompt_tokens": str(RUN_STATS["prompt_tokens"]),
+        "last_openrouter_completion_tokens": str(RUN_STATS["completion_tokens"]),
+        "last_openrouter_total_tokens": str(RUN_STATS["total_tokens"]),
+        "last_openrouter_models": ",".join(dict.fromkeys(RUN_STATS["models"])),
+        "last_openrouter_request_limit": str(RUN_STATS["request_limit"]),
+        "openrouter_budget_date_tehran": tehran_date,
+        "openrouter_requests_today": str(daily_used + RUN_STATS["requests"]),
+    })
+    if review_rows:
+        sheets.insert_review_rows(review_rows)
+    if not new_rows and not review_rows:
+        log.info("No new job reports found; Telegram delivery skipped. review=%d stats=%s", reviewed, firecrawl.stats)
         return
 
-    sheets.insert_jobs_top("ALL JOBS", all_new_rows)
-    for cat_name, rows in category_buckets.items():
-        sheets.insert_jobs_top(cat_name, rows)
+    sheets.insert_jobs_top("ALL JOBS", new_rows)
+    for category, rows in buckets.items():
+        sheets.insert_jobs_top(category, rows)
 
-    updated_since_date = sheets.get_latest_seen_date() or since_date
-    sheets.update_meta_state({
-        "next_query_index": str(next_query_index),
-        "resume_since_date": since_date if hit_cap else updated_since_date,
-        "last_run_tehran": tehran_dt_str,
-    })
-
-    print(f"[DONE] Inserted {len(all_new_rows)} active unique jobs (scraped {scraped_count} pages).")
-
-    xlsx_path = f"exports/Job_Seeking_in_Germany_{tehran_date_str}.xlsx"
-    sheets.export_all_sheets_to_xlsx(xlsx_path)
-
-    caption = (
-        f"Job Seeking in Germany (Full Sheet)\n"
-        f"Date & Time (Tehran): {tehran_dt_str}\n"
-        f"New Active Jobs Added: {len(all_new_rows)}"
-    )
-    send_excel_to_topic(xlsx_path, caption)
-
+    # Send the complete current workbook only when at least one new verified
+    # job report was found. Never send a no-results/empty notification.
+    xlsx = f"exports/Job_Seeking_in_Germany_{tehran_date}.xlsx"
+    sheets.export_all_sheets_to_xlsx(xlsx)
+    models_used = ",".join(dict.fromkeys(RUN_STATS["models"])) or "none"
+    caption = (f"Germany MedTech Job Intelligence\nDate (Tehran): {tehran_str}\nVerified new jobs: {verified}\n"
+               f"Needs review: {reviewed}\nFirecrawl search/scrape: {firecrawl.stats['search_calls']}/{firecrawl.stats['scrape_calls']}\n"
+               f"OpenRouter calls/tokens: {RUN_STATS['requests']}/{RUN_STATS['total_tokens']}\nModels: {models_used}")
+    send_excel_to_topic(xlsx, caption)
 
 if __name__ == "__main__":
     main()
