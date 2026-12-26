@@ -33,6 +33,8 @@ class SheetsManager:
         self._ensure_tabs_and_headers()
 
     def _ensure_header(self, ws, headers):
+        if ws.col_count < len(headers):
+            ws.add_cols(len(headers) - ws.col_count)
         if ws.row_values(1) != headers:
             ws.update("A1", [headers], value_input_option="RAW")
         ws.freeze(rows=1)
@@ -66,6 +68,10 @@ class SheetsManager:
     def get_existing_urls(self) -> Set[str]:
         col = HEADERS.index("Job URL") + 1
         return {canonical_url(x) for x in self.spreadsheet.worksheet("ALL JOBS").col_values(col)[1:] if x.strip()}
+
+    def get_review_urls(self) -> Set[str]:
+        col = HEADERS.index("Job URL") + 1
+        return {canonical_url(x) for x in self.spreadsheet.worksheet(REVIEW_TAB).col_values(col)[1:] if x.strip()}
 
     def get_latest_seen_date(self):
         vals = self.spreadsheet.worksheet("ALL JOBS").col_values(1)[1:]

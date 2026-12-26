@@ -79,8 +79,9 @@ def main():
         since = (now.date() - timedelta(days=30)).isoformat()
 
     existing = sheets.get_existing_urls()
-    seen, new_rows, review_rows = set(), [], []
-    buckets = {}
+    seen = set()
+    review_seen = sheets.get_review_urls()
+    new_rows, review_rows, buckets = [], [], {}
     candidates = verified = reviewed = scrape_count = 0
     next_index = start
     ordered = SEARCH_QUERIES[start:] + SEARCH_QUERIES[:start]
@@ -97,7 +98,7 @@ def main():
             if not url or not firecrawl.is_http_url(url) or is_blocked_domain(url):
                 continue
             key = canonical_url(url)
-            if key in existing or key in seen or not is_job_candidate(item, url):
+            if key in existing or key in seen or key in review_seen or not is_job_candidate(item, url):
                 continue
             candidates += 1
             title = str(item.get("title") or "").strip()
@@ -114,7 +115,9 @@ def main():
                 continue
             seen.add(key)
             if job.get("verification_status") != "VERIFIED":
-                review_rows.append(build_review_row(job, now_str))
+                if key not in review_seen:
+                    review_rows.append(build_review_row(job, now_str))
+                    review_seen.add(key)
                 reviewed += 1
                 continue
             if str(job.get("actual_country", "")).lower() not in ("germany", "de", "deutschland"):
