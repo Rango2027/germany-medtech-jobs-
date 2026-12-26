@@ -146,8 +146,8 @@ def main():
     })
     if review_rows:
         sheets.insert_review_rows(review_rows)
-    if not new_rows:
-        log.info("No new verified job reports; Telegram delivery skipped. review=%d stats=%s", reviewed, firecrawl.stats)
+    if not new_rows and not review_rows:
+        log.info("No new job reports found; Telegram delivery skipped. review=%d stats=%s", reviewed, firecrawl.stats)
         return
 
     sheets.insert_jobs_top("ALL JOBS", new_rows)
