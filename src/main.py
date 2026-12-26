@@ -8,6 +8,7 @@ from src.llm_extractor import extract_job_data, RUN_STATS, reset_run_stats, set_
 from src.sheets_manager import SheetsManager
 from src.job_rules import is_blocked_domain, is_job_candidate, is_expiry_valid, canonical_url
 from src.telegram_notifier import send_excel_to_topic
+from src.checkpoint import get_search_since, build_checkpoint_updates
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -56,17 +57,17 @@ def main():
         start = int(meta.get("next_query_index", "0")) % len(SEARCH_QUERIES)
     except (ValueError, ZeroDivisionError):
         start = 0
-    saved = meta.get("resume_since_date") or sheets.get_latest_seen_date() or INITIAL_START_DATE
-    try:
-        saved_date = datetime.strptime(saved[:10], "%Y-%m-%d").date()
-        since = min(saved_date, now.date() - timedelta(days=14)).isoformat()
-    except ValueError:
-        since = (now.date() - timedelta(days=30)).isoformat()
+    # First optimized run always performs the requested historical backfill
+    # from INITIAL_START_DATE. Later runs resume from the last successful
+    # checkpoint with a two-day overlap to catch late-indexed vacancies.
+    since = get_search_since(meta, tehran.date(), INITIAL_START_DATE, overlap_days=2)
 
     existing = sheets.get_existing_urls()
     seen, review_seen = set(), sheets.get_review_urls()
     new_rows, review_rows, buckets = [], [], {}
     candidates = verified = reviewed = scrape_count = 0
+    query_failures = queries_completed = 0
+    hit_candidate_cap = False
     next_index = start
     ordered = SEARCH_QUERIES[start:] + SEARCH_QUERIES[:start]
 
@@ -74,6 +75,11 @@ def main():
         index = (start + offset) % len(SEARCH_QUERIES)
         next_index = (index + 1) % len(SEARCH_QUERIES)
         results = firecrawl.search_jobs(query, since)
+        if results is None:
+            query_failures += 1
+            log.error("Search query %d/%d failed; checkpoint will not advance", offset + 1, len(ordered))
+            continue
+        queries_completed += 1
         log.info("Search query %d/%d returned %d hits", offset + 1, len(ordered), len(results))
         for item in results:
             if candidates >= MAX_CANDIDATES_PER_RUN:
@@ -127,13 +133,20 @@ def main():
             existing.add(key)
             verified += 1
         if candidates >= MAX_CANDIDATES_PER_RUN:
+            hit_candidate_cap = True
             break
 
+    search_complete = (query_failures == 0 and queries_completed == len(ordered) and not hit_candidate_cap)
+    checkpoint_updates = build_checkpoint_updates(meta, tehran.date(), search_complete)
     sheets.update_meta_state({
-        "next_query_index": str(next_index), "resume_since_date": since, "last_run_tehran": tehran_str,
+        "next_query_index": str(next_index),
+        "resume_since_date": tehran_date if search_complete else (meta.get("resume_since_date") or since),
+        "last_run_tehran": tehran_str,
         "last_search_calls": str(firecrawl.stats["search_calls"]), "last_scrape_calls": str(firecrawl.stats["scrape_calls"]),
         "last_candidates": str(candidates), "last_verified": str(verified), "last_review": str(reviewed),
         "last_firecrawl_errors": str(firecrawl.stats["errors"]),
+        "last_search_failures": str(query_failures),
+        **checkpoint_updates,
         "last_openrouter_requests": str(RUN_STATS["requests"]),
         "last_openrouter_fallback_requests": str(RUN_STATS["fallback_requests"]),
         "last_openrouter_prompt_tokens": str(RUN_STATS["prompt_tokens"]),
@@ -154,8 +167,8 @@ def main():
     for category, rows in buckets.items():
         sheets.insert_jobs_top(category, rows)
 
-    # Send the complete current workbook only when at least one new verified
-    # job report was found. Never send a no-results/empty notification.
+    # Send the complete current workbook when this run adds at least one new
+    # verified job or a new review candidate. Never send an empty notification.
     xlsx = f"exports/Job_Seeking_in_Germany_{tehran_date}.xlsx"
     sheets.export_all_sheets_to_xlsx(xlsx)
     models_used = ",".join(dict.fromkeys(RUN_STATS["models"])) or "none"

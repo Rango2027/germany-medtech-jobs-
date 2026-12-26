@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional
 import requests
 from src.config import FIRECRAWL_API_KEY, FIRECRAWL_BASE_URL, MAX_RESULTS_PER_QUERY, REQUEST_TIMEOUT
 
@@ -18,7 +18,7 @@ class FirecrawlClient:
             self.base_urls = [base, base[:-3] + "/v1"]
         else:
             self.base_urls = [base + "/v2", base + "/v1"]
-        self.stats = {"search_calls": 0, "scrape_calls": 0, "rate_limits": 0, "errors": 0}
+        self.stats = {"search_calls": 0, "scrape_calls": 0, "rate_limits": 0, "errors": 0, "search_failures": 0}
 
     def _post(self, url, payload):
         for attempt in range(2):
@@ -34,7 +34,7 @@ class FirecrawlClient:
             return response
         return response
 
-    def search_jobs(self, query: str, since_date: str) -> List[Dict]:
+    def search_jobs(self, query: str, since_date: str) -> Optional[List[Dict]]:
         payload = {"query": f"{query} job OR careers OR vacancy after:{since_date}", "limit": MAX_RESULTS_PER_QUERY, "lang": "en", "country": "DE"}
         for base in self.base_urls:
             self.stats["search_calls"] += 1
@@ -55,7 +55,8 @@ class FirecrawlClient:
             except (requests.RequestException, ValueError, TypeError) as exc:
                 self.stats["errors"] += 1
                 log.warning("Firecrawl search failed: %s", exc)
-        return []
+        self.stats["search_failures"] += 1
+        return None
 
     def scrape_job_page(self, url: str) -> str:
         payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}

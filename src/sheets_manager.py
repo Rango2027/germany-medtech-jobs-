@@ -28,6 +28,28 @@ class SheetsManager:
             ws.update("A1", [headers], value_input_option="RAW")
         ws.freeze(rows=1)
         ws.set_basic_filter(1, 1, max(ws.row_count, 1000), len(headers))
+        if headers == HEADERS:
+            self._mark_legacy_rows(ws)
+
+    def _mark_legacy_rows(self, ws):
+        """Preserve old rows but explicitly label rows not verified by this engine."""
+        rows = ws.get_all_values()
+        if len(rows) <= 1:
+            return
+        status_idx = HEADERS.index("Verification Status")
+        url_idx = HEADERS.index("Job URL")
+        col = rowcol_to_a1(1, status_idx + 1).rstrip("1")
+        updates = []
+        changed = False
+        for row in rows[1:]:
+            url = row[url_idx].strip() if len(row) > url_idx else ""
+            status = row[status_idx].strip() if len(row) > status_idx else ""
+            if url and not status:
+                status = "LEGACY_UNVERIFIED"
+                changed = True
+            updates.append([status])
+        if changed:
+            ws.update(f"{col}2:{col}{len(rows)}", updates, value_input_option="RAW")
 
     def _ensure_tabs_and_headers(self):
         existing = {w.title: w for w in self.spreadsheet.worksheets()}
@@ -55,8 +77,16 @@ class SheetsManager:
                 ws.append_row([key, str(value)], value_input_option="RAW")
 
     def get_existing_urls(self) -> Set[str]:
-        col = HEADERS.index("Job URL") + 1
-        return {canonical_url(x) for x in self.spreadsheet.worksheet("ALL JOBS").col_values(col)[1:] if x.strip()}
+        """Only verified rows suppress a fresh verification pass. Legacy rows remain intact."""
+        rows = self.spreadsheet.worksheet("ALL JOBS").get_all_values()
+        url_idx = HEADERS.index("Job URL")
+        status_idx = HEADERS.index("Verification Status")
+        return {
+            canonical_url(row[url_idx])
+            for row in rows[1:]
+            if len(row) > url_idx and row[url_idx].strip()
+            and len(row) > status_idx and row[status_idx].strip().upper() == "VERIFIED"
+        }
 
     def get_review_urls(self) -> Set[str]:
         col = HEADERS.index("Job URL") + 1
