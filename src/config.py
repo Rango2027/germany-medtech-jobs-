@@ -5,16 +5,16 @@ def _csv(name, default):
     return [x.strip() for x in value.split(",") if x.strip()]
 
 FIRECRAWL_API_KEY = os.environ.get("FIRECRAWL_API_KEY", "").strip()
-FIRECRAWL_BASE_URL = os.environ.get("FIRECRAWL_BASE_URL", "https://api.firecrawl.dev/v1").rstrip("/")
+FIRECRAWL_BASE_URL = os.environ.get("FIRECRAWL_BASE_URL", "https://api.firecrawl.dev/v2").rstrip("/")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 OPENROUTER_FREE_MODELS = _csv(
     "OPENROUTER_FREE_MODELS",
-    "qwen/qwen3.8-27b:free,nvidia/nemotron-3-ultra:free,z-ai/glm-5.3:free",
+    "google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-lightning:free,openrouter/free",
 )
 OPENROUTER_MAX_OUTPUT_TOKENS = int(os.environ.get("OPENROUTER_MAX_OUTPUT_TOKENS", "600"))
 # Leave headroom below OpenRouter free-variant daily request limits.
-OPENROUTER_MAX_REQUESTS_PER_DAY = int(os.environ.get("OPENROUTER_MAX_REQUESTS_PER_DAY", "45"))
+OPENROUTER_MAX_REQUESTS_PER_DAY = int(os.environ.get("OPENROUTER_MAX_REQUESTS_PER_DAY", "40"))
 OPENROUTER_MAX_INPUT_CHARS = int(os.environ.get("OPENROUTER_MAX_INPUT_CHARS", "3600"))
 GOOGLE_SHEET_ID = os.environ.get("GOOGLE_SHEET_ID", "").strip()
 GOOGLE_SA_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()

@@ -9,11 +9,13 @@ from src.config import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_FREE_
 log = logging.getLogger(__name__)
 RUN_STATS = {"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
              "completion_tokens": 0, "total_tokens": 0, "models": [],
+             "disabled_models": [], "rate_limited_models": [], "failed_models": [],
              "request_limit": OPENROUTER_MAX_REQUESTS_PER_DAY}
 
 def reset_run_stats():
     RUN_STATS.update({"requests": 0, "fallback_requests": 0, "prompt_tokens": 0,
                       "completion_tokens": 0, "total_tokens": 0, "models": [],
+                      "disabled_models": [], "rate_limited_models": [], "failed_models": [],
                       "request_limit": OPENROUTER_MAX_REQUESTS_PER_DAY})
 
 def set_request_limit(limit):
@@ -102,8 +104,10 @@ Evidence:
                "X-Title": "Germany MedTech Job Intelligence"}
     attempted_models = 0
     for model in OPENROUTER_FREE_MODELS:
+        if model in RUN_STATS["disabled_models"]:
+            continue
         if RUN_STATS["requests"] >= RUN_STATS["request_limit"]:
-            return _review_record(title, url, now, "OpenRouter per-run request budget exhausted; queued for next scheduled run.")
+            return _review_record(title, url, now, "OpenRouter per-run request budget exhausted; queued for the next Tehran-day run.")
         try:
             if attempted_models > 0:
                 RUN_STATS["fallback_requests"] += 1
@@ -114,10 +118,14 @@ Evidence:
                 json={"model": model, "messages": [{"role": "user", "content": prompt}],
                       "temperature": 0, "max_tokens": OPENROUTER_MAX_OUTPUT_TOKENS}, timeout=35)
             if response.status_code == 429:
-                log.warning("OpenRouter rate limit reached on %s; stopping model fallback to preserve quota.", model)
-                break
-            if response.status_code in (400, 404, 408, 502, 503, 504):
-                log.warning("Free model %s unavailable: %s", model, response.status_code)
+                RUN_STATS["rate_limited_models"].append(model)
+                RUN_STATS["disabled_models"].append(model)
+                log.warning("OpenRouter rate limit on %s; disabling this model for the rest of this run.", model)
+                continue
+            if response.status_code in (400, 401, 403, 404, 408, 502, 503, 504):
+                RUN_STATS["failed_models"].append(model)
+                RUN_STATS["disabled_models"].append(model)
+                log.warning("Free model %s unavailable for this run: HTTP %s", model, response.status_code)
                 continue
             response.raise_for_status()
             body = response.json()
@@ -129,11 +137,15 @@ Evidence:
                     pass
             data = _json_object(body["choices"][0]["message"]["content"])
             if not data:
-                log.warning("Model %s returned invalid JSON; trying next model.", model)
+                RUN_STATS["failed_models"].append(model)
+                RUN_STATS["disabled_models"].append(model)
+                log.warning("Model %s returned invalid JSON; disabling it for the rest of this run.", model)
                 continue
             required = ("is_job_posting", "confidence", "verification_status", "country", "company", "job_status")
             if any(key not in data for key in required) or not isinstance(data.get("is_job_posting"), bool):
-                log.warning("Model %s omitted required verification fields; trying next model.", model)
+                RUN_STATS["failed_models"].append(model)
+                RUN_STATS["disabled_models"].append(model)
+                log.warning("Model %s omitted required verification fields; disabling it for the rest of this run.", model)
                 continue
             if data.get("is_job_posting") is False or str(data.get("verification_status", "")).upper() == "REJECTED":
                 return None
@@ -179,5 +191,8 @@ Evidence:
             job["candidate_match_score"] = _match_score(job)
             return None if job["job_status"].lower() == "expired" else job
         except (requests.RequestException, KeyError, ValueError, TypeError) as exc:
-            log.warning("OpenRouter model %s failed: %s", model, exc)
-    return _review_record(title, url, now, "All configured free models failed or returned invalid JSON.")
+            RUN_STATS["failed_models"].append(model)
+            if model not in RUN_STATS["disabled_models"]:
+                RUN_STATS["disabled_models"].append(model)
+            log.warning("OpenRouter model %s failed and is disabled for this run: %s", model, exc)
+    return _review_record(title, url, now, "All configured free models were unavailable, rate-limited, or returned invalid JSON in this run.")

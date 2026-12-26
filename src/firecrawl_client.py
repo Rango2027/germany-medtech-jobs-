@@ -18,7 +18,17 @@ class FirecrawlClient:
             self.base_urls = [base, base[:-3] + "/v1"]
         else:
             self.base_urls = [base + "/v2", base + "/v1"]
+        self.active_base = None
         self.stats = {"search_calls": 0, "scrape_calls": 0, "rate_limits": 0, "errors": 0, "search_failures": 0}
+
+    def _ordered_bases(self):
+        if self.active_base:
+            return [self.active_base] + [base for base in self.base_urls if base != self.active_base]
+        return list(self.base_urls)
+
+    def _remember_base(self, base):
+        self.active_base = base
+        self.base_urls = [base] + [item for item in self.base_urls if item != base]
 
     def _post(self, url, payload):
         for attempt in range(2):
@@ -36,13 +46,19 @@ class FirecrawlClient:
 
     def search_jobs(self, query: str, since_date: str) -> Optional[List[Dict]]:
         payload = {"query": f"{query} job OR careers OR vacancy after:{since_date}", "limit": MAX_RESULTS_PER_QUERY, "lang": "en", "country": "DE"}
-        for base in self.base_urls:
+        for base in self._ordered_bases():
             self.stats["search_calls"] += 1
             try:
                 response = self._post(base + "/search", payload)
                 if response.status_code == 410:
                     continue
+                if response.status_code in (400, 401, 403, 404):
+                    self.stats["errors"] += 1
+                    self.stats["search_failures"] += 1
+                    log.warning("Firecrawl search endpoint rejected request: HTTP %s", response.status_code)
+                    return None
                 response.raise_for_status()
+                self._remember_base(base)
                 body = response.json()
                 data = body.get("data", body) if isinstance(body, dict) else {}
                 if isinstance(data, list):
@@ -60,13 +76,18 @@ class FirecrawlClient:
 
     def scrape_job_page(self, url: str) -> str:
         payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}
-        for base in self.base_urls:
+        for base in self._ordered_bases():
             self.stats["scrape_calls"] += 1
             try:
                 response = self._post(base + "/scrape", payload)
                 if response.status_code == 410:
                     continue
+                if response.status_code in (400, 401, 403, 404):
+                    self.stats["errors"] += 1
+                    log.warning("Firecrawl could not scrape %s: HTTP %s; not retrying another API version.", url, response.status_code)
+                    return ""
                 response.raise_for_status()
+                self._remember_base(base)
                 data = response.json().get("data") or {}
                 return data.get("markdown") or data.get("content") or ""
             except (requests.RequestException, ValueError, TypeError) as exc:

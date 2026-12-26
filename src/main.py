@@ -68,6 +68,7 @@ def main():
     candidates = verified = reviewed = scrape_count = 0
     query_failures = queries_completed = 0
     hit_candidate_cap = False
+    analysis_incomplete = False
     next_index = start
     ordered = SEARCH_QUERIES[start:] + SEARCH_QUERIES[:start]
 
@@ -104,6 +105,13 @@ def main():
             job = extract_job_data(title, url, content)
             if not job:
                 continue
+            review_reason = str(job.get("review_reason") or "").lower()
+            if any(marker in review_reason for marker in (
+                "all configured free models", "all configured free models were unavailable",
+                "openrouter per-run request budget exhausted", "openrouter daily request budget exhausted",
+                "openrouter key unavailable", "verification skipped"
+            )):
+                analysis_incomplete = True
             seen.add(key)
             if job.get("verification_status") != "VERIFIED":
                 if key not in review_seen:
@@ -136,7 +144,8 @@ def main():
             hit_candidate_cap = True
             break
 
-    search_complete = (query_failures == 0 and queries_completed == len(ordered) and not hit_candidate_cap)
+    search_complete = (query_failures == 0 and queries_completed == len(ordered)
+                       and not hit_candidate_cap and not analysis_incomplete)
     checkpoint_updates = build_checkpoint_updates(meta, tehran.date(), search_complete)
     sheets.update_meta_state({
         "next_query_index": str(next_index),
@@ -145,7 +154,9 @@ def main():
         "last_search_calls": str(firecrawl.stats["search_calls"]), "last_scrape_calls": str(firecrawl.stats["scrape_calls"]),
         "last_candidates": str(candidates), "last_verified": str(verified), "last_review": str(reviewed),
         "last_firecrawl_errors": str(firecrawl.stats["errors"]),
+        "last_firecrawl_active_base": str(firecrawl.active_base or "unknown"),
         "last_search_failures": str(query_failures),
+        "last_analysis_incomplete": str(analysis_incomplete).lower(),
         **checkpoint_updates,
         "last_openrouter_requests": str(RUN_STATS["requests"]),
         "last_openrouter_fallback_requests": str(RUN_STATS["fallback_requests"]),
@@ -153,6 +164,9 @@ def main():
         "last_openrouter_completion_tokens": str(RUN_STATS["completion_tokens"]),
         "last_openrouter_total_tokens": str(RUN_STATS["total_tokens"]),
         "last_openrouter_models": ",".join(dict.fromkeys(RUN_STATS["models"])),
+        "last_openrouter_disabled_models": ",".join(dict.fromkeys(RUN_STATS["disabled_models"])),
+        "last_openrouter_rate_limited_models": ",".join(dict.fromkeys(RUN_STATS["rate_limited_models"])),
+        "last_openrouter_failed_models": ",".join(dict.fromkeys(RUN_STATS["failed_models"])),
         "last_openrouter_request_limit": str(RUN_STATS["request_limit"]),
         "openrouter_budget_date_tehran": tehran_date,
         "openrouter_requests_today": str(daily_used + RUN_STATS["requests"]),
